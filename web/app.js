@@ -440,6 +440,23 @@ $('#build-form').addEventListener('submit', (e) => {
 $('#boot-btn').onclick = () => { const id = $('#profile-select').value; if (id) send({ t: 'boot', profile: id }); };
 $('#stop-btn').onclick = () => send({ t: 'stop' });
 
+// ------------------------------------------------------------------ screenshot
+// the canvas holds the phone's own pixels (the backlight is a CSS filter on top), so this is the
+// screen at its own size: 800x480 on the T48S, 480x272 on the T46S
+$('#shot-btn').onclick = () => {
+  if (status.status !== 'running') { alert('Boot a profile first.'); return; }
+  const p = profiles.find((q) => q.id === currentProfile);
+  const d = new Date(), z = (n) => String(n).padStart(2, '0');
+  const when = `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
+  canvas.toBlob((blob) => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${p ? p.id : 'phone'}-${status.model || 'phone'}-${when}.png`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }, 'image/png');
+};
+
 // ------------------------------------------------------------------ log
 // a dialog over the page, opened from the header (and when a build starts), with Copy
 function openLog() {
