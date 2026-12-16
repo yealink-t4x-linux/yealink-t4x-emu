@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The emulator page: the faceplate, the screen, sound and the image picker.
-// Talks to bridge/server.js over one WebSocket (see the protocol there).
+// The emulator page: the faceplate, the screen, sound, profiles (phones) and images.
+// Talks to bridge/server.js over one WebSocket (see the protocol there). The faceplate
+// is a drawing in web/models/MODEL.svg with the layers web/models/README.md describes.
 'use strict';
 
 const $ = (s) => document.querySelector(s);
@@ -8,19 +9,26 @@ const phone = $('#phone');
 const canvas = $('#screen');
 const g = canvas.getContext('2d');
 const screenMsg = $('#screen-msg');
-let svg = null;
+let svg = null, svgModel = null;
 let sock = null;
 let screenW = 800, screenH = 480, touchOK = true;
 let state = {};
-let status = { status: 'stopped' };
+let status = { status: 'stopped', model: 't48s' };
 let images = [], current = null;
+let profiles = [], currentProfile = null, editing = null;
+
+// the T48S: a touchscreen, no line or soft keys. The T46S: no touch, five line keys
+// each side of the screen and four soft keys under it.
+const MODEL_INFO = {
+  t48s: { name: 'T48S', touch: true },
+  t46s: { name: 'T46S', touch: false },
+};
 
 // ------------------------------------------------------------------ connection
 function send(o) { if (sock && sock.readyState === 1) sock.send(JSON.stringify(o)); }
 
 function connect() {
-  const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
-  sock = new WebSocket(url);
+  sock = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
   sock.binaryType = 'arraybuffer';
   sock.onopen = () => { send({ t: 'refs' }); if (sound.on) send({ t: 'audio', on: true }); };
   sock.onclose = () => {
@@ -39,12 +47,17 @@ function onJSON(m) {
     case 'hello':
       screenW = m.w; screenH = m.h; touchOK = !!m.touch;
       if (canvas.width !== screenW || canvas.height !== screenH) { canvas.width = screenW; canvas.height = screenH; }
+      canvas.classList.toggle('touch', touchOK);
+      if (m.model) loadFaceplate(m.model);
+      layoutScreen();
       showMsg(null);
       break;
     case 'state': state = m.state; showState(); break;
     case 'status': status = m; showStatus(); break;
-    case 'images': images = m.images; current = m.current; showImages(); break;
+    case 'images': images = m.images; current = m.current; showImages(); showProfiles(); break;
+    case 'profiles': profiles = m.profiles; currentProfile = m.current; showProfiles(); showImages(); break;
     case 'refs': showRefs(m.refs); break;
+    case 'web': showWeb(m); break;
     case 'log': addLog(m.src, m.line); break;
     case 'logs': $('#log').textContent = ''; for (const l of m.lines) addLog(l.src, l.line); break;
     case 'error': alert(m.text); break;
@@ -73,8 +86,7 @@ function onBinary(b) {
 }
 
 function inflate(z) {
-  const s = new Blob([z]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  return new Response(s).arrayBuffer();
+  return new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
 }
 
 function showMsg(text) {
@@ -82,7 +94,26 @@ function showMsg(text) {
   if (text) screenMsg.textContent = text;
 }
 
-// touch: the canvas is the touchscreen
+// The canvas goes over the drawing's #screen, fitted to the screen's own shape; the rest
+// of that rectangle is black glass.
+function layoutScreen() {
+  const r = svg && svg.querySelector('#screen');
+  if (!r) return;
+  const vb = svg.viewBox.baseVal;
+  const b = r.getBBox();
+  const pct = (el, x, y, w, h) => Object.assign(el.style, {
+    left: `${(x - vb.x) / vb.width * 100}%`, top: `${(y - vb.y) / vb.height * 100}%`,
+    width: `${w / vb.width * 100}%`, height: `${h / vb.height * 100}%`,
+  });
+  pct($('#screen-back'), b.x, b.y, b.width, b.height);
+  const a = screenW / screenH;
+  let w = b.width, h = b.height;
+  if (w / h > a) w = h * a; else h = w / a;
+  pct(canvas, b.x + (b.width - w) / 2, b.y + (b.height - h) / 2, w, h);
+  pct(screenMsg, b.x, b.y, b.width, b.height);
+}
+
+// touch: the canvas is the touchscreen (the T48S's; the T46S has none)
 let touching = false;
 function touchAt(e) {
   const r = canvas.getBoundingClientRect();
@@ -95,8 +126,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (!touchOK) return;
   touching = true;
   canvas.setPointerCapture(e.pointerId);
-  const p = touchAt(e);
-  send({ t: 'touch', s: 1, ...p });
+  send({ t: 'touch', s: 1, ...touchAt(e) });
   e.preventDefault();
 });
 canvas.addEventListener('pointermove', (e) => { if (touching) send({ t: 'touch', s: 2, ...touchAt(e) }); });
@@ -106,16 +136,17 @@ canvas.addEventListener('pointercancel', touchEnd);
 
 // ------------------------------------------------------------------ keys
 const held = new Set();
+function shade(name, down) { svg && svg.querySelectorAll(`[data-key="${name}"]`).forEach((k) => k.classList.toggle('down', down)); }
 function keyDown(name) {
   if (held.has(name)) return;
   held.add(name);
   send({ t: 'key', name, down: true });
-  svg && svg.querySelectorAll(`[data-key="${name}"]`).forEach((k) => k.classList.add('down'));
+  shade(name, true);
 }
 function keyUp(name) {
   if (!held.delete(name)) return;
   send({ t: 'key', name, down: false });
-  svg && svg.querySelectorAll(`[data-key="${name}"]`).forEach((k) => k.classList.remove('down'));
+  shade(name, false);
 }
 function releaseAll() { for (const k of [...held]) keyUp(k); }
 window.addEventListener('blur', releaseAll);
@@ -132,50 +163,79 @@ const KEYMAP = {
   '*': 'star', '#': 'hash', ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
   Enter: 'ok', Escape: 'x', Backspace: 'x', '+': 'volup', '=': 'volup', '-': 'voldown', PageUp: 'volup', PageDown: 'voldown',
   s: 'speaker', m: 'mute', e: 'headset', v: 'message', o: 'hold', r: 'redial', t: 'transfer',
+  F1: 'soft1', F2: 'soft2', F3: 'soft3', F4: 'soft4',
 };
 const typing = (e) => /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName);
+const keyFor = (e) => KEYMAP[e.key.length === 1 ? e.key.toLowerCase() : e.key];
 window.addEventListener('keydown', (e) => {
   if (typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === ' ') { if (!e.repeat) setHook(!hookOff); e.preventDefault(); return; }
-  const k = KEYMAP[e.key.length === 1 ? e.key.toLowerCase() : e.key];
-  if (!k) return;
+  const k = keyFor(e);
+  if (!k || (k.startsWith('soft') && !svg?.querySelector(`[data-key="${k}"]`))) return;   // soft keys: the T46S only
   e.preventDefault();
   if (!e.repeat) keyDown(k);
 });
-window.addEventListener('keyup', (e) => {
-  if (typing(e)) return;
-  const k = KEYMAP[e.key.length === 1 ? e.key.toLowerCase() : e.key];
-  if (k) keyUp(k);
-});
+window.addEventListener('keyup', (e) => { if (!typing(e)) { const k = keyFor(e); if (k) keyUp(k); } });
 
-async function loadFaceplate() {
-  const text = await (await fetch('faceplate.svg')).text();
+function showKeysHelp(model) {
+  const soft = model === 't46s' ? ', <kbd>F1</kbd>–<kbd>F4</kbd> soft keys' : '';
+  const touch = MODEL_INFO[model]?.touch ? 'Click or drag on the screen to touch it. ' : 'No touchscreen on this model. ';
+  $('#keys-help').innerHTML = touch + 'Keyboard: digits, <kbd>*</kbd> <kbd>#</kbd>, arrows, <kbd>Enter</kbd> OK, ' +
+    '<kbd>Esc</kbd> X (hold for Home)' + soft + ', <kbd>Space</kbd> handset, <kbd>S</kbd> speaker, <kbd>M</kbd> mute, ' +
+    '<kbd>E</kbd> headset, <kbd>V</kbd> message, <kbd>O</kbd> hold, <kbd>R</kbd> redial, <kbd>T</kbd> transfer, <kbd>+</kbd>/<kbd>-</kbd> volume.';
+}
+
+// ------------------------------------------------------------------ the faceplate
+let loading = null;
+async function loadFaceplate(model) {
+  if (!MODEL_INFO[model]) model = 't48s';
+  if (svgModel === model || loading === model) return;
+  loading = model;
+  const text = await (await fetch(`models/${model}.svg`, { cache: 'no-cache' })).text();
+  if (loading !== model) return;   // another model was asked for meanwhile
+  loading = null;
+  releaseAll();
+  if (svg) svg.remove();
   phone.insertAdjacentHTML('afterbegin', text);
   svg = phone.querySelector('svg');
-  svg.querySelectorAll('.key').forEach((el) => {
+  svgModel = model;
+  const vb = svg.viewBox.baseVal;
+  phone.style.setProperty('--aspect', String(vb.width / vb.height));
+  svg.querySelectorAll('[data-key]').forEach((el) => {
     const name = el.dataset.key;
     el.addEventListener('pointerdown', (e) => { el.setPointerCapture(e.pointerId); keyDown(name); e.preventDefault(); });
     el.addEventListener('pointerup', () => keyUp(name));
     el.addEventListener('pointercancel', () => keyUp(name));
   });
-  svg.querySelector('#handset').addEventListener('click', () => setHook(!hookOff));
+  const hs = svg.querySelector('[data-hook]');
+  if (hs) hs.addEventListener('click', () => setHook(!hookOff));
+  showKeysHelp(model);
+  layoutScreen();
   showState();
 }
 
 // ------------------------------------------------------------------ lamps and state
+const LAMPS = { message: 'red', speaker: 'green', headset: 'green', mute: 'red' };
+
 function showLamp(name, v) {
-  const el = svg && svg.querySelector('#lamp-' + name);
-  if (!el) return;
-  el.classList.remove('lit', 'blink', 'slow');
-  el.style.opacity = '';
-  if (v === 'on') el.classList.add('lit');
-  else if (v === 'blink') el.classList.add('lit', 'blink');
-  else if (v === 'slow') el.classList.add('lit', 'slow');
-  else if (/^\d+$/.test(v || '') && +v > 0) { el.classList.add('lit'); el.style.opacity = String(Math.max(0.15, v / 255)); }
+  if (!svg) return;
+  svg.querySelectorAll(`[data-lamp="${name}"]`).forEach((el) => {
+    el.classList.remove('lit', 'blink', 'slow');
+    el.style.opacity = '';
+    if (v === 'on') el.classList.add('lit');
+    else if (v === 'blink') el.classList.add('lit', 'blink');
+    else if (v === 'slow') el.classList.add('lit', 'slow');
+    else if (/^\d+$/.test(v || '') && +v > 0) { el.classList.add('lit'); el.style.opacity = String(Math.max(0.15, v / 255)); }
+  });
 }
 
 function showState() {
-  for (const l of ['message', 'speaker', 'headset', 'mute']) showLamp(l, state['lamp_' + l]);
+  for (const l of Object.keys(LAMPS)) showLamp(l, state['lamp_' + l]);
+  $('#lamps-text').innerHTML = state.lamp_message ? Object.keys(LAMPS).map((l) => {
+    const v = state['lamp_' + l];
+    const on = v && v !== 'off' && v !== '0';
+    return `<span class="lamp-chip" title="${l}: ${v || 'off'}"><i class="${on ? LAMPS[l] : ''}"></i>${l}</span>`;
+  }).join('') : '–';
   // the backlight: off, dimmed, or its level 1 to 10
   const bl = state.backlight, lvl = +state.backlight_level || 10;
   canvas.style.filter = bl === 'off' ? 'brightness(0)' : bl === 'dim' ? 'brightness(.3)' : `brightness(${0.55 + 0.045 * lvl})`;
@@ -188,58 +248,140 @@ function showState() {
   });
 }
 
-// ------------------------------------------------------------------ boot and images
+// the phone's own web setup page: the phone shows its address inside the container, which
+// a browser here cannot reach; the container's port 80 is published on this host instead
+function showWeb(w) {
+  const dd = $('#web-setup');
+  dd.textContent = '';
+  if (!w.available) { dd.textContent = 'not in this image'; return; }
+  if (!w.running) { dd.textContent = 'off · turn it on at the phone: Settings, Access'; return; }
+  const a = document.createElement('a');
+  a.href = `${location.protocol === 'https:' ? 'http:' : location.protocol}//${location.hostname}:${w.port}/`;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.textContent = 'Open';
+  dd.append(a, ` · the phone says ${w.phoneUrl || 'starting…'}`);
+}
+
+// ------------------------------------------------------------------ boot, profiles and images
 function setStatusPill(text, cls) {
   const p = $('#status');
   p.textContent = text;
   p.className = 'pill ' + (cls || '');
+  $('#status-dot').className = 'dot ' + (cls || '');
 }
 
 function showStatus() {
   const s = status.status;
-  const img = status.image ? ` · ${status.image}` : '';
+  const prof = profiles.find((p) => p.id === status.profile);
+  const img = prof ? ` · ${prof.name}` : status.image ? ` · ${status.image}` : '';
   const b = status.building ? ` · building ${status.building}` : '';
   setStatusPill(s + img + b, s === 'running' ? 'running' : s === 'stopped' ? 'stopped' : '');
-  if (s === 'stopped') showMsg(status.detail ? `Powered off: ${status.detail}` : 'Powered off. Pick an image and Boot.');
+  if (status.model) loadFaceplate(status.model);
+  if (s === 'stopped') showMsg(status.detail ? `Powered off: ${status.detail}` : 'Powered off. Pick a profile and Boot.');
   else if (s !== 'running') showMsg('Booting…');
   else if (status.building && !current) showMsg('Building the first image. The log has the progress.');
   $('#build-btn').disabled = !!status.building;
   $('#build-btn').textContent = status.building ? `Building ${status.building}…` : 'Build';
-  if (s !== 'running') state = {}, showState();
+  if (s !== 'running') { state = {}; showState(); }
+  showProfiles();
 }
 
-function showImages() {
-  const sel = $('#image-select');
+const modelName = (m) => (MODEL_INFO[m] || { name: m }).name;
+
+// a small list row: name, a line under it, and buttons
+function listRow(cls, name, meta, buttons) {
+  const li = document.createElement('li');
+  li.className = cls;
+  li.innerHTML = '<span class="name"></span><span class="meta"></span><span class="acts"></span>';
+  li.querySelector('.name').textContent = name;
+  li.querySelector('.meta').textContent = meta;
+  for (const [label, bcls, title, fn] of buttons) {
+    const b = document.createElement('button');
+    b.textContent = label;
+    if (bcls) b.className = bcls;
+    if (title) b.title = title;
+    b.onclick = fn;
+    li.querySelector('.acts').append(b);
+  }
+  return li;
+}
+
+function showProfiles() {
+  const sel = $('#profile-select');
+  const keep = sel.value;
   sel.innerHTML = '';
-  for (const i of images) sel.add(new Option(`${i.name}  (${i.desc})`, i.name, false, i.name === current));
+  for (const p of profiles) sel.add(new Option(`${p.name} · ${modelName(p.model)} · ${p.image}`, p.id, false, p.id === currentProfile));
+  if (!currentProfile && keep) sel.value = keep;
+  const ul = $('#profiles');
+  ul.innerHTML = '';
+  if (!profiles.length) ul.innerHTML = '<li class="empty">No profiles yet.</li>';
+  const running = status.status !== 'stopped';
+  for (const p of profiles) {
+    const on = p.id === currentProfile && running;
+    const missing = !images.some((i) => i.name === p.image);
+    const b = [['Boot', '', '', () => send({ t: 'boot', profile: p.id })], ['Edit', 'quiet', 'Rename it or change its image', () => editProfile(p)]];
+    if (!on) b.push(['Delete', 'quiet', 'Delete the profile and its data', () => {
+      if (confirm(`Delete ${p.name}, with its settings, history and installed apps?`)) send({ t: 'profile-delete', id: p.id });
+    }]);
+    ul.append(listRow(on ? 'current' : '', p.name + (on ? ' · running' : ''), `${modelName(p.model)} · ${p.image}${missing ? ' (not built)' : ''}`, b));
+  }
+  // the image pickers
+  const isel = $('#profile-image');
+  const was = isel.value;
+  isel.innerHTML = '';
+  for (const i of images) isel.add(new Option(`${i.name}  (${i.desc})`, i.name));
+  isel.value = editing ? editing.image : (was || current || (images[0] && images[0].name) || '');
+  const cp = profiles.find((p) => p.id === currentProfile);
+  $('#build-boot-text').textContent = cp ? `Boot it on ${cp.name} when built` : 'Boot it when built';
+  $('#build-boot').disabled = !cp;
+}
+
+function editProfile(p) {
+  editing = p;
+  $('#profile-form-title').textContent = `Edit ${p.name}`;
+  $('#profile-name').value = p.name;
+  $('#profile-model').value = p.model;
+  $('#profile-model').disabled = true;
+  $('#profile-model').title = 'A profile keeps its model: make a new profile for the other one';
+  $('#profile-image').value = p.image;
+  $('#profile-boot-label').hidden = true;
+  $('#profile-save').textContent = 'Save';
+  $('#profile-cancel').hidden = false;
+  $('#profile-name').focus();
+}
+
+function newProfileForm() {
+  editing = null;
+  $('#profile-form').reset();
+  $('#profile-form-title').textContent = 'New profile';
+  $('#profile-model').disabled = false;
+  $('#profile-model').title = '';
+  $('#profile-boot-label').hidden = false;
+  $('#profile-save').textContent = 'Create';
+  $('#profile-cancel').hidden = true;
+  showProfiles();
+}
+
+$('#profile-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const m = { t: 'profile', name: $('#profile-name').value.trim(), model: $('#profile-model').value, image: $('#profile-image').value };
+  if (editing) m.id = editing.id; else m.boot = $('#profile-boot').checked;
+  send(m);
+  newProfileForm();
+});
+$('#profile-cancel').onclick = newProfileForm;
+
+function showImages() {
   const ul = $('#images');
   ul.innerHTML = '';
   if (!images.length) ul.innerHTML = '<li class="empty">No images yet.</li>';
   for (const i of images) {
-    const li = document.createElement('li');
-    li.className = i.name === current ? 'current' : '';
-    li.innerHTML = '<span class="name"></span><span class="meta"></span><span class="acts"></span>';
-    li.querySelector('.name').textContent = i.name + (i.name === current ? ' · booted' : '');
-    li.querySelector('.meta').textContent = `${i.desc} · built ${new Date(i.built).toLocaleString()}`;
-    const acts = li.querySelector('.acts');
-    const bootB = document.createElement('button');
-    bootB.textContent = 'Boot';
-    bootB.onclick = () => send({ t: 'boot', name: i.name });
-    acts.append(bootB);
-    const rebuild = document.createElement('button');
-    rebuild.className = 'quiet';
-    rebuild.textContent = 'Rebuild';
-    rebuild.title = 'Build it again from the same source';
-    rebuild.onclick = () => send({ t: 'build', name: i.name, ref: i.ref === 'working copy' ? '' : i.ref, boot: i.name === current });
-    acts.append(rebuild);
-    if (i.name !== current) {
-      const del = document.createElement('button');
-      del.className = 'quiet';
-      del.textContent = 'Delete';
-      del.onclick = () => { if (confirm(`Delete the image ${i.name}?`)) send({ t: 'delete', name: i.name }); };
-      acts.append(del);
-    }
-    ul.append(li);
+    const users = profiles.filter((p) => p.image === i.name).map((p) => p.name);
+    const b = [['Rebuild', 'quiet', 'Build it again from the same source; a phone running it restarts', () => send({ t: 'build', name: i.name, ref: i.ref === 'working copy' ? '' : i.ref })]];
+    if (!users.length && i.name !== current) b.push(['Delete', 'quiet', '', () => { if (confirm(`Delete the image ${i.name}?`)) send({ t: 'delete', name: i.name }); }]);
+    ul.append(listRow(i.name === current ? 'current' : '', i.name + (i.name === current ? ' · booted' : ''),
+      `${i.desc} · built ${new Date(i.built).toLocaleString()}${users.length ? ' · used by ' + users.join(', ') : ''}`, b));
   }
 }
 
@@ -255,10 +397,10 @@ $('#build-ref').addEventListener('change', (e) => {
 });
 $('#build-form').addEventListener('submit', (e) => {
   e.preventDefault();
-  send({ t: 'build', name: $('#build-name').value.trim(), ref: $('#build-ref').value, boot: $('#build-boot').checked });
+  send({ t: 'build', name: $('#build-name').value.trim(), ref: $('#build-ref').value, boot: $('#build-boot').checked ? currentProfile : null });
   $('#log-card').open = true;
 });
-$('#boot-btn').onclick = () => { const n = $('#image-select').value; if (n) send({ t: 'boot', name: n }); };
+$('#boot-btn').onclick = () => { const id = $('#profile-select').value; if (id) send({ t: 'boot', profile: id }); };
 $('#stop-btn').onclick = () => send({ t: 'stop' });
 
 // ------------------------------------------------------------------ log
@@ -322,7 +464,12 @@ const sound = {
 $('#sound-btn').onclick = async () => {
   const b = $('#sound-btn'), m = $('#mic-btn');
   try {
-    if (sound.on) { sound.stop(); b.textContent = 'Turn on sound'; b.classList.remove('on'); m.disabled = true; m.textContent = 'Microphone off'; m.classList.remove('on'); return; }
+    if (sound.on) {
+      sound.stop();
+      b.textContent = 'Turn on sound'; b.classList.remove('on');
+      m.disabled = true; m.textContent = 'Microphone off'; m.classList.remove('on');
+      return;
+    }
     await sound.start();
     b.textContent = 'Sound on'; b.classList.add('on');
     m.disabled = !navigator.mediaDevices;
@@ -340,4 +487,15 @@ $('#mic-btn').onclick = async () => {
 };
 
 // ------------------------------------------------------------------ start
-loadFaceplate().then(connect);
+new ResizeObserver(() => layoutScreen()).observe(phone);
+// the side panel: hide it to give the phone the whole width (remembered)
+function setPanel(on) {
+  document.body.classList.toggle('no-panel', !on);
+  $('#panel-btn').setAttribute('aria-pressed', String(on));
+  localStorage.setItem('t48emu.panel', on ? '1' : '0');
+}
+$('#panel-btn').onclick = () => setPanel(document.body.classList.contains('no-panel'));
+window.addEventListener('keydown', (e) => { if (e.key === '\\' && !typing(e)) setPanel(document.body.classList.contains('no-panel')); });
+setPanel(localStorage.getItem('t48emu.panel') !== '0');
+showKeysHelp('t48s');
+connect();

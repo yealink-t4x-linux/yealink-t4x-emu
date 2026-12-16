@@ -21,6 +21,10 @@ JOBS=$(nproc 2>/dev/null || echo 4)
 
 case "$NAME" in *[!A-Za-z0-9._-]*|''|.*) echo "bad image name: $NAME" >&2; exit 2;; esac
 
+mkdir -p "$IMAGES"
+# one build of an image at a time: a second would pull the first's folder from under it
+exec 9>"$IMAGES/.lock-$NAME"
+flock -n 9 || { echo "already building $NAME" >&2; exit 3; }
 W=$IMAGES/.build-$NAME
 rm -rf "$W" && mkdir -p "$W/src" "$W/apps" "$W/appsrc"
 trap 'rm -rf "$W"' EXIT
@@ -40,6 +44,16 @@ fi
 echo "== shell, audio service, libt48"
 make -s -j"$JOBS" -C "$EMU/native" FW="$W/src" OUT="$W/bin" T48_VERSION="emu $DESC"
 
+echo "== web setup page"
+if [ ! -f "$W/src/webconfig/Makefile" ]; then
+    echo "   this source has none"
+elif make -s -j"$JOBS" -C "$EMU/native" FW="$W/src" OUT="$W/bin" T48_VERSION="emu $DESC" web >"$W/web.log" 2>&1; then
+    echo "   t48-web"
+else
+    echo "   t48-web: FAILED to build (last lines below), left out"
+    tail -n 8 "$W/web.log" | sed 's/^/      /'
+fi
+
 echo "== apps"
 for a in clock tones lamps mic fliptest; do
     [ -d "$W/bin/libt48/examples/$a" ] && cp -r "$W/bin/libt48/examples/$a" "$W/apps/$a"
@@ -54,7 +68,9 @@ if [ -f "$W/src/sdk/app.mk" ] && [ -d "$APPS_SRC/apps" ]; then
         case " $APPS_SKIP " in *" $a "*) echo "   $a: skipped"; continue;; esac
         cp -r "$d" "$W/appsrc/$a"
         rm -rf "$W/appsrc/$a/build"
-        if make -s -C "$W/appsrc/$a" T48_SDK="$W/sdk" O="$W/appsrc/$a/build" HOST_CC=cc \
+        # scripts/apps/NAME.mk, when there is one, adds to the app's own Makefile
+        extra=; [ -f "$EMU/scripts/apps/$a.mk" ] && extra="-f Makefile -f $EMU/scripts/apps/$a.mk"
+        if make -s -C "$W/appsrc/$a" $extra T48_SDK="$W/sdk" O="$W/appsrc/$a/build" HOST_CC=cc \
                 "$W/appsrc/$a/build/host/$a/$a" >"$W/appsrc/$a.log" 2>&1; then
             cp -r "$W/appsrc/$a/build/host/$a" "$W/apps/$a"
             echo "   $a"
@@ -73,7 +89,7 @@ printf '{"name":"%s","ref":"%s","commit":"%s","desc":"%s","built":"%s"}\n' \
     "$NAME" "$(printf %s "${REF:-working copy}" | tr -d '"\\')" "$COMMIT" "$(printf %s "$DESC" | tr -d '"\\')" "$NOW" > "$W/info.json"
 mkdir -p "$W/image"
 mv "$W/bin" "$W/apps" "$W/info.json" "$W/image/"
-rm -rf "$W/image/bin/libt48" "$W/image/bin/shell" "$W/image/bin/audiod"
+rm -rf "$W/image/bin/libt48" "$W/image/bin/shell" "$W/image/bin/audiod" "$W/image/bin/web"
 rm -rf "$IMAGES/$NAME.old"
 [ -d "$IMAGES/$NAME" ] && mv "$IMAGES/$NAME" "$IMAGES/$NAME.old"
 mv "$W/image" "$IMAGES/$NAME"

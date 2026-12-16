@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The emulator's bridge: serves the page, carries the screen, keys, touch,
 // lamps and sound between the browser and the emulated phone, and boots the
-// image the page picks (builds of the firmware, made by scripts/build-image.sh).
+// profile the page picks. A profile is a phone: a model, the image it boots (a
+// build of the firmware, made by scripts/build-image.sh) and its own data.
 //
 //   node bridge/server.js        (in the container: see docker-compose.yml)
 //
@@ -30,8 +31,12 @@ const FW_SRC = process.env.T48_FW_SRC || '/src/yealink-t48s';
 const SCREEN_SOCK = path.join(RUN, 'screen.sock');
 const AUDIO_SOCK = path.join(RUN, 'audio.sock');
 const AUDIOD_DIR = path.join(RUN, 'audiod');
+const WEB_RUN = path.join(RUN, 'web');          // t48-web's status file, which the shell watches for the pairing code
+const APPLY = path.join(HOME, 'scripts/apply.sh');
+const WEB_PORT = +(process.env.T48_EMU_WEB_PORT || 8049);   // where the host sees the phone's port 80
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 const DEFAULT_IMAGE = 'working-copy';
+const MODELS = ['t48s', 't46s'];
 
 for (const d of [IMAGES, DATA, RUN]) fs.mkdirSync(d, { recursive: true });
 
@@ -51,12 +56,16 @@ function log(src, line) {
 }
 
 // ---------------------------------------------------------------- the phone's programs
-const sup = { image: null, procs: [], status: 'stopped', detail: '', building: null };
+const sup = { profile: null, image: null, model: 't48s', procs: [], status: 'stopped', detail: '', building: null, web: null, webTried: 0 };
 
 function status(s, detail = '') {
   sup.status = s;
   sup.detail = detail;
-  broadcast({ t: 'status', status: s, detail, image: sup.image, building: sup.building && sup.building.name });
+  broadcast(statusMsg());
+}
+
+function statusMsg() {
+  return { t: 'status', status: sup.status, detail: sup.detail, profile: sup.profile, image: sup.image, model: sup.model, building: sup.building && sup.building.name };
 }
 
 function lines(src, stream) {
@@ -91,34 +100,113 @@ function listImages() {
   return names.map(readInfo).filter(Boolean).sort((a, b) => (a.built < b.built ? 1 : -1));
 }
 
-async function boot(name) {
-  if (!NAME_RE.test(name) || !readInfo(name)) { broadcast({ t: 'error', text: `No image called ${name}` }); return; }
+// ---------------------------------------------------------------- profiles
+// A profile is one emulated phone: { id, name, model, image }. Its data (settings, history,
+// installed apps and their files) is DATA/id, kept whichever image it boots, as a real phone
+// keeps its data through a firmware update. The list is VAR/profiles.json.
+const PROFILES = path.join(VAR, 'profiles.json');
+const ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+let profiles = [];
+
+function saveProfiles() {
+  fs.writeFileSync(PROFILES + '.tmp', JSON.stringify(profiles, null, 2) + '\n');
+  fs.renameSync(PROFILES + '.tmp', PROFILES);
+  broadcast(profilesMsg());
+}
+
+function profilesMsg() { return { t: 'profiles', profiles, current: sup.profile }; }
+
+function loadProfiles() {
+  try { profiles = JSON.parse(fs.readFileSync(PROFILES, 'utf8')).filter((p) => ID_RE.test(p.id) && MODELS.includes(p.model)); return; }
+  catch { /* first start, or from before profiles */ }
+  // One profile per model, using the data each model had before profiles (DATA/t48s, DATA/t46s).
+  let image = DEFAULT_IMAGE;
+  try { image = fs.readFileSync(path.join(VAR, 'last-image'), 'utf8').trim() || image; } catch { /* none */ }
+  profiles = MODELS.map((m) => ({ id: m, name: m.toUpperCase(), model: m, image }));
+  saveProfiles();
+}
+
+function profileId(name) {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'phone';
+  let id = base;
+  for (let i = 2; profiles.some((p) => p.id === id); i++) id = `${base}-${i}`;
+  return id;
+}
+
+function saveProfile(c, m) {
+  const name = String(m.name || '').trim().slice(0, 40);
+  const image = String(m.image || '');
+  if (!name) return c.json({ t: 'error', text: 'A profile needs a name' });
+  if (!NAME_RE.test(image) || !readInfo(image)) return c.json({ t: 'error', text: `No image called ${image}` });
+  let p = m.id && profiles.find((q) => q.id === m.id);
+  if (p) {
+    const changed = p.image !== image;
+    p.name = name;
+    p.image = image;
+    saveProfiles();
+    if (changed && sup.profile === p.id && sup.status === 'running') boot(p.id);   // the running phone moves to the new image
+  } else {
+    const model = String(m.model || '');
+    if (!MODELS.includes(model)) return c.json({ t: 'error', text: 'Pick a model' });
+    p = { id: profileId(name), name, model, image };
+    profiles.push(p);
+    saveProfiles();
+    if (m.boot) boot(p.id);
+  }
+}
+
+function deleteProfile(c, id) {
+  const p = profiles.find((q) => q.id === id);
+  if (!p) return;
+  if (sup.profile === id && sup.procs.length) return c.json({ t: 'error', text: `${p.name} is running: power it off first` });
+  profiles = profiles.filter((q) => q !== p);
+  fs.rmSync(path.join(DATA, id), { recursive: true, force: true });
+  if (sup.profile === id) sup.profile = null;
+  saveProfiles();
+  log('emu', `profile ${p.name} deleted, with its data`);
+}
+
+async function boot(id) {
+  const prof = profiles.find((p) => p.id === id);
+  if (!prof) { broadcast({ t: 'error', text: `No profile ${id}` }); return; }
+  const name = prof.image, model = prof.model;
+  if (!NAME_RE.test(name) || !readInfo(name)) { broadcast({ t: 'error', text: `${prof.name} boots the image ${name}, which is not there: pick another for it` }); return; }
   status('stopping');
   await stopPhone();
+  sup.profile = prof.id;
   sup.image = name;
+  sup.model = model;
   hello = null;
   phoneState = {};
-  fs.writeFileSync(path.join(VAR, 'last-image'), name);
+  fs.writeFileSync(path.join(VAR, 'last-profile'), prof.id);
+  broadcast(profilesMsg());
 
   const img = path.join(IMAGES, name);
-  const data = path.join(DATA, name);   // each image keeps its own settings, history and installed apps
-  for (const d of ['apps', 'appdata', 'config', 'state', 'access', 'https', 'bl/emu']) fs.mkdirSync(path.join(data, d), { recursive: true });
+  const data = path.join(DATA, prof.id);
+  sup.web = null;
+  const fresh = !fs.existsSync(path.join(data, 'config'));
+  for (const d of ['apps', 'appdata', 'config', 'state', 'access/keep', 'https', 'bl/emu']) fs.mkdirSync(path.join(data, d), { recursive: true });
   const bl = path.join(data, 'bl/emu');
   if (!fs.existsSync(path.join(bl, 'max_brightness'))) {
     fs.writeFileSync(path.join(bl, 'max_brightness'), '255\n');
     fs.writeFileSync(path.join(bl, 'brightness'), '255\n');
     fs.writeFileSync(path.join(bl, 'bl_power'), '0\n');
   }
+  // a new phone starts at full brightness
+  if (fresh && !fs.existsSync(path.join(data, 'config/screen'))) fs.writeFileSync(path.join(data, 'config/screen'), 'brightness=10\n');
   fs.mkdirSync(AUDIOD_DIR, { recursive: true });
+  fs.rmSync(WEB_RUN, { recursive: true, force: true });
+  fs.mkdirSync(WEB_RUN, { recursive: true, mode: 0o700 });
   for (const s of [SCREEN_SOCK, AUDIO_SOCK]) try { fs.unlinkSync(s); } catch { /* not there */ }
 
   const env = { ...process.env, T48_EMU_SCREEN: SCREEN_SOCK, T48_BACKLIGHT: path.join(data, 'bl') };
-  const start = (src, file, args) => {
+  const start = sup.start = (src, file, args) => {
     const p = spawn(file, args, { env, cwd: data, stdio: ['ignore', 'pipe', 'pipe'] });
     lines(src, p.stdout);
     lines(src, p.stderr);
     p.on('exit', (code, sig) => {
       if (!sup.procs.includes(p)) return;   // stopped on purpose
+      if (src === 'web') { sup.procs = sup.procs.filter((q) => q !== p); sup.web = null; log('emu', `the web setup page stopped (${sig || 'exit ' + code})`); broadcastWeb(); return; }
       log('emu', `${src} ended (${sig || 'exit ' + code})`);
       if (src === 'shell') { stopPhone(); status('stopped', `the shell ended (${sig || 'exit ' + code})`); }
     });
@@ -126,7 +214,7 @@ async function boot(name) {
     sup.procs.push(p);
     return p;
   };
-  log('emu', `booting ${name}`);
+  log('emu', `booting ${prof.name}: ${name} as the ${model.toUpperCase()}`);
   start('audiod', path.join(img, 'bin/t48-audiod'), ['--mic', 'web:' + AUDIO_SOCK, '--run-dir', AUDIOD_DIR]);
   await new Promise((r) => setTimeout(r, 300));
   // older builds know fewer options: pass only those this one's --help lists
@@ -141,8 +229,15 @@ async function boot(name) {
   opt('--access', path.join(data, 'access'));
   opt('--https', path.join(data, 'https'));
   opt('--audio', path.join(AUDIOD_DIR, 'ctl.sock'));
+  opt('--apply', APPLY);
+  opt('--web', WEB_RUN);
+  if (model !== 't48s') {
+    if (help.includes('--model ')) args.push('--model', model);
+    else { log('emu', `this image's shell has no --model: booting it as a T48S`); sup.model = 't48s'; }
+  }
   start('shell', sim, args);
   status('running');
+  log('emu', `${prof.name} booted (${name}, ${sup.model.toUpperCase()})`);
 }
 
 function build(name, ref) {
@@ -176,6 +271,41 @@ function refs(cb) {
     }).filter((r) => !r.name.endsWith('/HEAD')));
   });
 }
+
+// ---------------------------------------------------------------- the phone's web setup page
+// On the phone, turning Web setup on at Settings, Access makes t48-apply start t48-web under
+// runit. Here the bridge does it: it watches the access settings and starts t48-web when they say
+// web=on. t48-web leaves by itself when they say off.
+function webWanted(data) {
+  try { return /^web=on$/m.test(fs.readFileSync(path.join(data, 'config/access'), 'utf8')); } catch { return false; }
+}
+
+function webInfo() {
+  let url = '';
+  try { url = (fs.readFileSync(path.join(WEB_RUN, 'status'), 'utf8').match(/^url=(.*)$/m) || [])[1] || ''; } catch { /* not yet */ }
+  return { t: 'web', running: !!sup.web, port: WEB_PORT, phoneUrl: url, available: !!sup.image && fs.existsSync(path.join(IMAGES, sup.image, 'bin/t48-web')) };
+}
+let lastWeb = '';
+function broadcastWeb() { const w = webInfo(); const j = JSON.stringify(w); if (j !== lastWeb) { lastWeb = j; broadcast(w); } }
+
+function watchWeb() {
+  if (sup.status !== 'running' || !sup.image || !sup.start) return broadcastWeb();
+  const img = path.join(IMAGES, sup.image), data = path.join(DATA, sup.profile);
+  const bin = path.join(img, 'bin/t48-web');
+  if (!sup.web && webWanted(data) && fs.existsSync(bin) && Date.now() - sup.webTried > 5000) {
+    sup.webTried = Date.now();
+    log('emu', 'web setup turned on at the phone: starting t48-web');
+    sup.web = sup.start('web', bin, [
+      '--config', path.join(data, 'config'), '--state', path.join(data, 'state'),
+      '--apps', `${path.join(data, 'apps')}:${path.join(img, 'apps')}`, '--data', path.join(data, 'appdata'),
+      '--apply', APPLY, '--app', path.join(img, 'bin/t48-app'),
+      '--access', path.join(data, 'access'), '--keys', path.join(data, 'access/keep'),
+      '--run', WEB_RUN, '--https', path.join(data, 'https'),
+    ]);
+  }
+  broadcastWeb();
+}
+setInterval(watchWeb, 1000);
 
 // ---------------------------------------------------------------- the shell's screen socket
 let screenSock = null, screenBuf = Buffer.alloc(0);
@@ -262,12 +392,25 @@ function onText(c, s) {
     case 'audio': c.audio = !!m.on; break;
     case 'images': c.json({ t: 'images', images: listImages(), current: sup.image }); break;
     case 'refs': refs((r) => c.json({ t: 'refs', refs: r })); break;
-    case 'boot': boot(String(m.name || '')); break;
-    case 'build': build(String(m.name || ''), m.ref ? String(m.ref) : '').then((ok) => { if (ok && m.boot) boot(m.name); }); break;
+    case 'profiles': c.json(profilesMsg()); break;
+    case 'boot': boot(String(m.profile || '')); break;
+    case 'profile': saveProfile(c, m); break;
+    case 'profile-delete': deleteProfile(c, String(m.id || '')); break;
+    case 'build': {
+      const name = String(m.name || ''), on = m.boot ? profiles.find((p) => p.id === m.boot) : null;
+      build(name, m.ref ? String(m.ref) : '').then((ok) => {
+        if (!ok) return;
+        if (on) { on.image = name; saveProfiles(); boot(on.id); }                                         // "boot it on this phone"
+        else if (sup.image === name && sup.status === 'running' && sup.profile) boot(sup.profile);   // a rebuild of what is running
+      });
+      break;
+    }
     case 'stop': stopPhone().then(() => status('stopped', 'stopped from the page')); break;
     case 'delete': {
       const n = String(m.name || '');
       if (!NAME_RE.test(n) || n === sup.image) { c.json({ t: 'error', text: 'Cannot delete the running image' }); break; }
+      const users = profiles.filter((p) => p.image === n).map((p) => p.name);
+      if (users.length) { c.json({ t: 'error', text: `${n} is the image of ${users.join(', ')}: give ${users.length > 1 ? 'them' : 'it'} another first` }); break; }
       fs.rmSync(path.join(IMAGES, n), { recursive: true, force: true });
       broadcast({ t: 'images', images: listImages(), current: sup.image });
       break;
@@ -303,23 +446,27 @@ server.on('upgrade', (req, socket) => {
   c.on('text', (s) => onText(c, s));
   c.on('binary', (b) => onBinary(c, b));
   c.on('drain', () => { if (c.stale) { c.stale = false; toShell('R'); } });
-  c.json({ t: 'status', status: sup.status, detail: sup.detail, image: sup.image, building: sup.building && sup.building.name });
+  c.json(statusMsg());
+  c.json(profilesMsg());
   c.json({ t: 'images', images: listImages(), current: sup.image });
   c.json({ t: 'logs', lines: logLines });
+  c.json(webInfo());
   if (hello) { c.json({ t: 'hello', ...hello }); c.json({ t: 'state', state: phoneState }); toShell('R'); }
 });
 
 server.listen(PORT, () => console.log(`t48 emulator on http://localhost:${PORT}/`));
 
-// ---------------------------------------------------------------- at start: the last image, or build one
+// ---------------------------------------------------------------- at start: the last profile, building its image if need be
+loadProfiles();
 (async () => {
   let last = '';
-  try { last = fs.readFileSync(path.join(VAR, 'last-image'), 'utf8').trim(); } catch { /* first start */ }
-  if (last && readInfo(last)) return boot(last);
-  const imgs = listImages();
-  if (imgs.length) return boot(imgs[0].name);
-  if (await build(DEFAULT_IMAGE, '')) boot(DEFAULT_IMAGE);
-  else status('stopped', 'the first build failed: see the log');
+  try { last = fs.readFileSync(path.join(VAR, 'last-profile'), 'utf8').trim(); } catch { /* first start */ }
+  if (!last) try { last = fs.readFileSync(path.join(VAR, 'last-model'), 'utf8').trim(); } catch { /* from before profiles */ }
+  const prof = profiles.find((p) => p.id === last) || profiles[0];
+  if (!prof) return status('stopped', 'no profiles: make one in the panel');
+  if (readInfo(prof.image)) return boot(prof.id);
+  if (prof.image === DEFAULT_IMAGE && await build(DEFAULT_IMAGE, '')) return boot(prof.id);
+  status('stopped', `${prof.name} boots ${prof.image}, which is not built`);
 })();
 
 const bye = () => stopPhone().then(() => process.exit(0));

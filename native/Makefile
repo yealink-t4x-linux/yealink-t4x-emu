@@ -68,7 +68,14 @@ $(OUT)/t48-audiod: $(AUDIOD_SRC) $(OUT)/audiod/hw_null_orig.o $(OUT)/audiod/hw_w
 $(OUT)/t48-audioctl: $(AD)/audioctl.c $(AD)/msg.c
 	$(CC) $(AUDIOD_FLAGS) -o $@ $^
 
+# ---- the web setup page, t48-web: its own Makefile, its output in OUT/web (a firmware without one: nothing)
+$(OUT)/t48-web: $(LIBT48)
+	$(MAKE) -C $(FW)/webconfig CC="$(CC)" O=$(OUT)/web LIB=$(LIBT48) T48_VERSION='$(T48_VERSION)' $(OUT)/web/t48-web
+	cp $(OUT)/web/t48-web $@
+
+web: $(if $(wildcard $(FW)/webconfig/Makefile),$(OUT)/t48-web)
+
 all: $(OUT)/t48-shell $(OUT)/t48-audiod $(OUT)/t48-audioctl
 
-.PHONY: all
+.PHONY: all web
 .DEFAULT_GOAL := all

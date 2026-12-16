@@ -23,20 +23,37 @@ docker compose up --build
 Open **http://localhost:8048/**. The first start builds an image from the firmware working copy, which takes about a minute, then boots it.
 
 - **Click Turn on sound.** Browsers play nothing until the page is clicked. Microphone then turns on your microphone. Browsers only allow it on `localhost` or HTTPS.
-- **The screen is the touchscreen.** Click and drag on it.
+- **Profiles:** the picker in the header boots a profile, which is one phone: a name, a model and the image it boots, with its own data. The first start makes one T48S and one T46S. The **Profiles** card makes, edits and deletes them.
+  - T48S: 7-inch 800×480 touchscreen; no line or soft keys.
+  - T46S: 4.3-inch 480×272 screen without touch; five line keys each side and four soft keys under it (`F1`–`F4`). The firmware doesn't use the line keys yet.
+- **The T48S's screen is a touchscreen.** Click and drag on it.
 - **The faceplate keys** work with the mouse or the keyboard. Digits, `*` and `#`; the arrows; `Enter` for OK; `Esc` for X (hold it for Home); `Space` lifts or replaces the handset; `S` speaker, `M` mute, `E` headset, `V` message, `O` hold, `R` redial, `T` transfer; `+` and `-` for volume.
 - **Click the handset** to lift it (dial tone, handset route) or put it back.
 
-Other checkouts, or another port: `T48_FW=/path/to/yealink-t48s T48_APPS=/path/to/apps T48_EMU_PORT=9000 docker compose up`.
+**Where things are kept:** `state/` in this folder (git ignores it). It holds the built images and each phone's data, and lasts through restarts, rebuilds and `docker compose down`. Each profile's data is `state/data/PROFILE`; the list of profiles is `state/profiles.json`. To start a phone afresh, make a new profile, or Power off and delete its folder. `T48_EMU_STATE=/some/folder` keeps them elsewhere.
+
+Other checkouts, or other ports: `T48_FW=/path/to/yealink-t48s T48_APPS=/path/to/apps T48_EMU_PORT=9000 T48_EMU_WEB_PORT=9001 docker compose up`.
+
+## The phone's own web setup page
+
+The firmware's web setup page (`t48-web`, [docs/web.md](../yealink-t48s/docs/web.md)) runs in the emulator as it does on the phone:
+
+1. On the emulated phone: **Settings, Access, Web setup**, then **Turn on**.
+2. The emulator page's Phone card shows **Web setup: Open**. It opens **http://localhost:8049/**, the phone's port 80 published on this machine.
+3. **Show code** in that page. The six digits appear on the emulated phone's screen; type them in and the browser is paired.
+
+The phone's own screens show its address inside the container (such as `http://172.18.0.2/`). A browser on a Mac or Windows host can't reach that address; use the 8049 link. On the phone, `t48-apply` and runit start `t48-web`. Here the bridge watches the `web=on` setting and starts it, and it stops by itself when turned off. HTTPS isn't published yet (see below).
 
 ## Images: what the phone boots
 
 An image is one build of the firmware: `t48-shell`, `t48-audiod`, libt48, and the apps (libt48's examples and every app in the apps repo, built for this machine).
 
-- **Images** on the page lists the builds with **Boot**, **Rebuild** and **Delete**. The picker at the top boots one, and **Power off** stops the phone.
+- **Images** on the page lists the builds and which profiles use each, with **Rebuild** (a phone running that image restarts on the new build) and **Delete** (only for an image no profile uses). A profile picks its image when you make or edit it. **Power off** stops the phone.
 - **Build an image** builds from the working copy (uncommitted changes included) or from any branch, tag or remote branch of the firmware checkout, read with `git archive`. Nothing is fetched from the network and the checkout is never written to. The log shows the build.
-- **Each image keeps its own settings**, history and installed apps under `/var/lib/t48-emu/data/IMAGE`, so an older build never reads a newer one's files.
+- **Each profile keeps its own data**: settings, history, installed apps and app files. As on a real phone, changing a profile's image keeps its data. To try an image on clean data, make a new profile for it. A new profile starts at brightness 10. A profile keeps its model; make another for the other model.
+- **Boot it on this profile when built**, under Build an image, points the running profile at the new image and boots it.
 - **Older builds boot too.** The bridge passes only the options that build's `t48-sim --help` lists. A ref older than the simulator hooks this uses (`shell_state()`, the `be_sim` backend slot, `hw_null_new()`) will fail to build, and the log says why.
+- **Some apps are built with extra options** from `scripts/apps/APP.mk`, added to the app's own Makefile. UberSDR's PC build leaves out TLS, so `scripts/apps/ubersdr.mk` builds it with mbedTLS, as on the phone: it can then read the public receiver list (`https://`) and reach receivers over `wss://`.
 - **The cameras app is left out**, because its build downloads and compiles FFmpeg. To include it: `APPS_SKIP= scripts/build-image.sh NAME [REF]` inside the container.
 
 From a shell: `docker compose exec emu scripts/build-image.sh NAME [REF]`.
@@ -46,7 +63,7 @@ From a shell: `docker compose exec emu scripts/build-image.sh NAME [REF]`.
 ```
  Browser                                     container (Linux)
  ┌───────────────────────────┐  WebSocket   ┌──────────────────────────────────────────┐
- │ faceplate.svg + <canvas>  │◄────────────►│ bridge/server.js (Node, no dependencies) │
+ │ models/MODEL.svg + canvas │◄────────────►│ bridge/server.js (Node, no dependencies) │
  │ keys, touch, handset      │  JSON input  │   serves web/, supervises the phone,     │
  │ lamps, backlight          │  screen parts│   builds images                          │
  │ AudioWorklet ◄── 16 kHz ──│  PCM in/out  │      │ screen.sock          │ audio.sock   │
@@ -62,9 +79,13 @@ The firmware already hides its hardware behind two small interfaces. This projec
 | [native/be_web.c](native/be_web.c) | the shell's `be_sim` backend (the original is compiled in as `be_sim_script`) | Sends changed parts of the 800×480 screen, at most 60 a second, and the lamps, backlight, call and route state from `shell_state()`. Takes keys, touches and the hook switch. With `--script` or `--shot` it hands everything to the original simulator, so the firmware's own tests still run against this build. |
 | [native/hw_web.c](native/hw_web.c) | the audio service's `hw_null_new()` (the original is kept as `hw_null_new_orig`) | `--mic web:PATH` selects it. Carries 16 kHz mono 16-bit sound both ways over a socket, clocked by a 20 ms timer like the null backend, with a buffer that soaks up the browser's clock drift. |
 | [native/Makefile](native/Makefile) | | Builds libt48, the shell and the audio service from any firmware tree into an output folder. |
-| [scripts/build-image.sh](scripts/build-image.sh) | | Builds one image from the working copy or a git ref, apps included (using the firmware's `sdk/app.mk`). |
+| [scripts/build-image.sh](scripts/build-image.sh) | | Builds one image from the working copy or a git ref: the shell, audio service, `t48-web` and the apps (using the firmware's `sdk/app.mk`). |
+| [scripts/apps/](scripts/apps) | | Extra build options for an app, added to its own Makefile (UberSDR: TLS). |
+| [scripts/apply.sh](scripts/apply.sh) | the phone's `t48-apply` | Run by the shell and `t48-web` when settings change. Here there is nothing to restart, so it only logs. |
 | [bridge/](bridge) | | HTTP and WebSocket server, process supervisor and image builds. |
-| [web/](web) | | The page: [faceplate.svg](web/faceplate.svg) (an original drawing), [app.js](web/app.js), and [audio-worklet.js](web/audio-worklet.js) (jitter buffer, resampling, microphone at 16 kHz). |
+| [web/](web) | | The page: [app.js](web/app.js), and [audio-worklet.js](web/audio-worklet.js) (jitter buffer, resampling, microphone at 16 kHz). |
+| [web/models/](web/models) | | One drawing for each model, with named layers for the screen, keys, lamps and handset. [Its README](web/models/README.md) says how to redraw one. |
+| [tools/layer-faceplate.py](tools/layer-faceplate.py) | | Adds those layers to a drawing. |
 
 Screen parts are sent raw from the shell, deflated by the bridge, and inflated by the browser (`DecompressionStream`). Sound is plain PCM. With the Demo app running full-screen animation, sound and lamps, the container uses about 30% of one core.
 
@@ -83,9 +104,10 @@ Changes to the firmware itself: Rebuild the working-copy image from the page.
 ## Not done yet
 
 - **SIP calls.** baresip is not in the container yet, so the phone shows *No service*. The firmware's `sip/` already builds baresip with its `t48ctrl` and `t48audio` modules for a PC (`TARGET=host sip/build.sh`). The next step is to build it into each image and start it beside the shell with `--sip`. A Kamailio registrar in the compose file (`sip/test/kamailio.cfg`) would let two emulated phones call each other.
-- **The T46S** (480×272, soft keys, no touch). The firmware's simulator supports it, but this backend and faceplate only do the T48S.
+- **HTTPS for the web setup page.** Port 443 isn't published, and the page's redirect to HTTPS would go to port 443 on this machine rather than a published port. Plain HTTP works.
+- **SSH** (Settings, Access, SSH): `dropbear` and `t48-access` aren't in the container.
 - **Sharing beyond localhost.** The port is bound to 127.0.0.1. Serving it to others needs HTTPS for the microphone, and some thought about who may build and boot images.
 
 ## Licence
 
-AGPL-3.0-or-later, as the firmware it builds on. Not affiliated with or endorsed by Yealink. Yealink is a trademark of its owner.
+AGPL-3.0-or-later ([LICENSE](LICENSE)), as the firmware it builds on. Not affiliated with or endorsed by Yealink; see [NOTICE.md](NOTICE.md). Contributions: [CONTRIBUTING.md](CONTRIBUTING.md).

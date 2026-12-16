@@ -11,7 +11,7 @@
  * time; a new one replaces the old. Messages both ways are
  *     u32 length (little-endian, counting the type byte) | u8 type | payload
  * Shell to bridge:
- *     'S' JSON  the screen: {"w":800,"h":480,"touch":1}
+ *     'S' JSON  the screen: {"w":800,"h":480,"touch":1,"softkeys":0,"model":"t48s"}
  *     'F'       a changed part: u16 x, y, w, h, then w*h pixels, u32 0x00RRGGBB
  *     'J' JSON  lamps, backlight, phone and audio state, sent when it changes
  * Bridge to shell:
@@ -38,6 +38,7 @@ extern const struct backend be_sim_script;
 #define STATE_MS 50     /* the state is looked at this often */
 
 static int scripted;
+static int t46;                  /* --model t46s: 480x272, no touch, soft keys, a 16-bit panel */
 static uint32_t *fb;
 static const char *sock_path;
 static int lfd = -1, cfd = -1;
@@ -57,6 +58,7 @@ static const struct { const char *name; int code; } keys[] = {
     {"voldown", SK_VOLDOWN}, {"volup", SK_VOLUP}, {"headset", SK_HEADSET}, {"mute", SK_MUTE},
     {"message", SK_MESSAGE}, {"hold", SK_HOLD}, {"redial", SK_REDIAL}, {"transfer", SK_TRANSFER},
     {"speaker", SK_SPEAKER},
+    {"soft1", SK_SOFT1}, {"soft2", SK_SOFT2}, {"soft3", SK_SOFT3}, {"soft4", SK_SOFT4},
 };
 
 static int key_named(const char *name)
@@ -138,7 +140,16 @@ static void send_rect(void)
     put_u16(p + 5, (unsigned)x); put_u16(p + 7, (unsigned)y); put_u16(p + 9, (unsigned)w); put_u16(p + 11, (unsigned)h);
     unsigned char *q = p + 13;
     for (int r = 0; r < h; r++) {
-        memcpy(q, fb + (size_t)(y + r) * SW + x, (size_t)w * 4);   /* every machine we build for is little-endian */
+        const uint32_t *row = fb + (size_t)(y + r) * SW + x;
+        if (t46) {
+            /* the T46S's panel is 16 bits: what it can show, RGB565 widened again as be_sim.c does */
+            for (int i = 0; i < w; i++) {
+                uint32_t c = row[i], r5 = c >> 19 & 31, g6 = c >> 10 & 63, b5 = c >> 3 & 31;
+                put_u32(q + 4 * i, (r5 << 3 | r5 >> 2) << 16 | (g6 << 2 | g6 >> 4) << 8 | (b5 << 3 | b5 >> 2));
+            }
+        } else {
+            memcpy(q, row, (size_t)w * 4);   /* every machine we build for is little-endian */
+        }
         q += (size_t)w * 4;
     }
     dx0 = dy0 = dx1 = dy1 = 0;
@@ -177,8 +188,9 @@ static void state_json(char *b, size_t n)
 
 static void hello(void)
 {
-    char j[100];
-    int k = snprintf(j, sizeof j, "{\"w\":%d,\"h\":%d,\"touch\":%d}", SW, SH, L.touch);
+    char j[160];
+    int k = snprintf(j, sizeof j, "{\"w\":%d,\"h\":%d,\"touch\":%d,\"softkeys\":%d,\"model\":\"%s\"}",
+                     SW, SH, L.touch, L.softkeys, t46 ? "t46s" : "t48s");
     send_msg('S', j, (size_t)k);
     dirty(0, 0, SW, SH);
     last_state[0] = 0;
@@ -248,10 +260,13 @@ static int web_init(void)
         return be_sim_script.init();
     }
     sock_path = getenv("T48_EMU_SCREEN") ? getenv("T48_EMU_SCREEN") : "/run/t48-emu/screen.sock";
+    t46 = opt.model && !strcmp(opt.model, "t46s");
+    if (opt.model && !t46 && strcmp(opt.model, "t48s")) { fprintf(stderr, "t48-sim: --model is t48s or t46s\n"); return -1; }
     fb = calloc((size_t)APP_W * APP_H, sizeof *fb);
     if (!fb) return -1;
-    L.turned = 0;
-    shell_screen_is(APP_W, APP_H, !opt.no_touch, opt.no_touch);
+    L.turned = 0;   /* the T46S's panel is upside down; the browser shows it the right way up */
+    if (t46) shell_screen_is(480, 272, 0, 1);
+    else shell_screen_is(APP_W, APP_H, !opt.no_touch, opt.no_touch);
 
     struct sockaddr_un a = {.sun_family = AF_UNIX};
     if (strlen(sock_path) >= sizeof a.sun_path) { fprintf(stderr, "t48-sim: socket path too long\n"); return -1; }

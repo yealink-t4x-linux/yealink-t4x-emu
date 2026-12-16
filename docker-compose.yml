@@ -2,8 +2,8 @@
 # docker compose up --build    then open http://localhost:8048/
 #
 # T48_FW and T48_APPS point at the firmware and apps checkouts (default: beside
-# this folder). They are mounted read-only; images and each image's settings
-# live in the t48-emu volume.
+# this folder). They are mounted read-only. Images and each phone's data live in
+# T48_EMU_STATE (default: ./state).
 services:
   emu:
     build: .
@@ -11,10 +11,16 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:${T48_EMU_PORT:-8048}:8048"
+      # the phone's own web setup page (t48-web, port 80 on the phone), once it is turned on at
+      # the phone's Settings, Access
+      - "127.0.0.1:${T48_EMU_WEB_PORT:-8049}:80"
+    environment:
+      - T48_EMU_WEB_PORT=${T48_EMU_WEB_PORT:-8049}
     volumes:
       - ${T48_FW:-../yealink-t48s}:/src/yealink-t48s:ro
       - ${T48_APPS:-../yealink-t48s-apps}:/src/yealink-t48s-apps:ro
-      - t48-emu:/var/lib/t48-emu
+      # images, and each phone's settings, history and installed apps: kept on this machine
+      - ${T48_EMU_STATE:-./state}:/var/lib/t48-emu
       # the emulator's own parts, so edits show without rebuilding the container:
       # the page on reload, native/ on the next image build, bridge/ on a restart
       - ./web:/opt/t48-emu/web:ro
@@ -23,5 +29,3 @@ services:
       - ./bridge:/opt/t48-emu/bridge:ro
     tmpfs:
       - /run/t48-emu
-volumes:
-  t48-emu:
