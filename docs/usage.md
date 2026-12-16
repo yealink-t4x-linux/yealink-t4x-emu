@@ -61,3 +61,11 @@ An image is the firmware built for a PC: its shell, audio service, web setup pag
 - **Each profile keeps its own data**: settings, history, installed apps and app files. As on a real phone, changing a profile's image keeps its data. To try an image on clean data, make a new profile for it. A new profile starts at brightness 10. A profile keeps its model; make another for the other model.
 
 From a shell: `docker compose exec emu scripts/get-image.sh NAME TAG`, or `POST /api/images` ([api.md](api.md)).
+
+## Apps
+
+The phone's own **Apps** screen installs from the app feeds, as on a phone. The feeds carry apps built for the phones' ARM processor, so the emulator compiles each one for the PC instead: it fetches the app's source from the [apps repository](https://github.com/yealink-t4x-linux/yealink-t4x-apps) at the head of the feed's branch (`main` for the stable feed, `testing` for the testing one) and builds it against the image's own SDK. The Apps screen shows **Building** meanwhile; the first build of an app takes a few seconds, and later installs of the same commit on the same image come from a cache.
+
+- Only the official feeds work. A feed of your own, or an install from a file, is refused, because the emulator has no source to compile.
+- From a shell or a test: `POST /api/apps {"id": "hello"}` installs an app on the running phone, and `DELETE /api/apps/hello` removes it ([api.md](api.md)).
+- To try an app you are writing, run it with `t48-sim` from the app SDK on your own machine, or build an image with the app in it.

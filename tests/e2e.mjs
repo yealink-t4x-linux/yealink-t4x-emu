@@ -194,6 +194,15 @@ async function httpApi() {
   await call('POST', '/api/hook', { off: false });
   r = await call('GET', '/api/wait?phone=idle&timeout=5000');
   check(r.body.matched, 'API: handset replaced');
+  // apps: compiled from the official feed against the image's sdk, then from the cache
+  r = await call('POST', '/api/apps', { id: 'hello' });
+  check(r.status === 200 && r.body.ok, 'API: install hello from the app feed', JSON.stringify(r.body));
+  r = await call('POST', '/api/apps', { id: 'hello' });
+  check(r.status === 200 && r.body.ok && em.log.some((l) => /already built for this image/.test(l)), 'API: installing it again uses the cache', JSON.stringify(r.body));
+  r = await call('DELETE', '/api/apps/hello');
+  check(r.status === 200 && r.body.ok, 'API: remove hello', JSON.stringify(r.body));
+  r = await call('POST', '/api/apps', { id: '../x' });
+  check(r.status === 400, 'API: a bad app id is refused');
   r = await call('POST', '/api/key', { name: '../etc' });
   check(r.status === 400, 'API: a bad key name is refused');
   r = await fetch(new URL('/api/key', BASE), { method: 'POST', body: '{"name":"x"}', headers: { 'Content-Type': 'text/plain' } });

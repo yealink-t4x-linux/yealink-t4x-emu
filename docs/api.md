@@ -29,6 +29,8 @@ Only this machine may connect: requests must name `localhost`, `127.0.0.1` or `[
 | `GET /api/images` | | `images` (below), `current` |
 | `GET /api/releases` | | `releases` (`tag`, `label`, `date`): the firmware's releases with an emulator image for this machine, newest first |
 | `POST /api/images {"tag", "name"}` | downloads the firmware release `tag` as the image `name` (default: the tag), checks it and waits | `{"image"}`, 409 while another download runs, or 502 with the reason in the log |
+| `POST /api/apps {"id"}` | installs the app `id` from the running phone's feeds, compiled for the PC from the official apps repository, and waits | `{"ok", "id", "line"}` (`line`: the installer's last line), or 502 with the reason in `error`; 409 with the phone off |
+| `DELETE /api/apps/ID` | removes the app from the running phone | `{"ok", "id"}`, 404 if it isn't installed, 409 with the phone off |
 | `GET /api/log?n=100` | | the last `n` log lines (`src`, `line`) |
 | `GET /profiles/ID/export` | | the profile as a `.tar.gz`: `profile.json` (name, model, image) and `data/` |
 | `POST /profiles/import` | makes a new profile from an export (the body is the `.tar.gz`, any content type) | `{"ok": true, "id", "note"}`; `note` says when its image isn't here, or doesn't boot here, and another was given |
