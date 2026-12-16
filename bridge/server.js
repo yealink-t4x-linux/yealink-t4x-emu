@@ -10,7 +10,7 @@
 //   binary from the bridge: [1][x,y,w,h u16 LE][deflate-raw of w*h u32 0x00RRGGBB]  a changed part of the screen
 //                           [2][16 kHz mono s16le]                                  loudspeaker
 //   binary to the bridge:   [3][16 kHz mono s16le]                                  microphone
-//   text both ways: JSON, {"t": ...}; see onText() and the page's app.js.
+//   text both ways: JSON, {"t": ...}; every message is in docs/api.md.
 // Scripts can use the same socket, or the HTTP API under /api/ (docs/api.md).
 'use strict';
 const http = require('http');

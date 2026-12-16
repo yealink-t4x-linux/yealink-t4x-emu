@@ -3,7 +3,7 @@
 Two ways in, both on the emulator's port (8048):
 
 - **HTTP**, under `/api/`: simplest for scripts, tests and AI agents. Below.
-- **The WebSocket** at `/ws` that the page uses: everything the page can do, with the screen as it changes and the sound. Its messages are listed at the top of [bridge/server.js](../bridge/server.js); [tests/e2e.mjs](../tests/e2e.mjs) uses it with Node alone.
+- **The WebSocket** at `/ws` that the page uses: everything the page can do, with the screen as it changes and the sound. [Below](#the-websocket); [tests/e2e.mjs](../tests/e2e.mjs) uses it with Node alone.
 
 Only this machine may connect: requests must name `localhost`, `127.0.0.1` or `[::1]` as their host (or one listed in `T48_EMU_HOSTS`). A POST must send JSON (`Content-Type: application/json`), and a browser page may only send one from the emulator's own page, so another site can't drive it.
 
@@ -22,6 +22,8 @@ Only this machine may connect: requests must name `localhost`, `127.0.0.1` or `[
 | `GET /api/profiles` | | `profiles` (`id`, `name`, `model`, `image`), `current` |
 | `GET /api/images` | | `images` (`name`, `ref`, `desc`, `built`, `size`, `builtin`), `current` |
 | `GET /api/log?n=100` | | the last `n` log lines (`src`, `line`) |
+| `GET /profiles/ID/export` | | the profile as a `.tar.gz`: `profile.json` (name, model, image) and `data/` |
+| `POST /profiles/import` | makes a new profile from an export (the body is the `.tar.gz`, any content type) | `{"ok": true, "id", "note"}`; `note` says when its image isn't built here and another was given |
 
 With the phone off, the requests that need it answer 409.
 
@@ -45,3 +47,93 @@ curl -s "$E/api/status" | python3 -m json.tool
 ```
 
 The T46S has no touchscreen: use its soft keys, `post /api/key '{"name":"soft1"}'` for Apps.
+
+## The WebSocket
+
+`ws://localhost:8048/ws`, the connection the page itself uses. Text frames are JSON objects with a `t` saying what they are; binary frames carry the screen and the sound. On connecting, the bridge sends `status`, `profiles`, `images`, `logs` and `web`, and, when the phone is running, `hello` and `state` followed by the whole screen.
+
+### From the bridge
+
+| `t` | Fields | When |
+|---|---|---|
+| `status` | `status` (`running`, `stopping`, `stopped`), `detail`, `profile`, `image`, `model`, `building` (an image name or null) | on connecting, and whenever any of it changes |
+| `hello` | `w`, `h`, `touch`, `softkeys`, `model` | when a phone has booted: the screen's size and what the model has |
+| `state` | `state`: the phone's state, as in [HTTP](#http) | when it changes (the shell is asked every 50 ms) |
+| `profiles` | `profiles` (`id`, `name`, `model`, `image`), `current` | on connecting, and when they change |
+| `images` | `images` (`name`, `ref`, `commit`, `desc`, `built`, `size`, `builtin`), `current` | on connecting, after builds and deletes, and when asked |
+| `refs` | `refs` (`name`, `group`, `label`, `date`), `local` (a firmware checkout is mounted) | when asked: what can be built |
+| `web` | `running`, `port`, `phoneUrl`, `available` | the phone's web setup page, when it changes |
+| `log` | `src` (`shell`, `audiod`, `sip`, `web`, `build`, `emu`), `line` | each line from the phone's programs, builds and the bridge |
+| `logs` | `lines`: the last 400 `log`s | on connecting |
+| `error` | `text` | something asked for could not be done |
+
+| Binary, first byte | Then | |
+|---|---|---|
+| `1` | `x`, `y`, `w`, `h` (u16 little-endian), then raw DEFLATE of `w*h` pixels, each u32 little-endian `0x00RRGGBB` | a changed part of the screen, in the order the phone drew them. Apply them to a `w*h` buffer from `hello` to have the screen. |
+| `2` | 16 kHz mono signed 16-bit little-endian samples | the loudspeaker, only after `{"t":"audio","on":true}`, about every 20 ms |
+
+### To the bridge
+
+| `t` | Fields | Does |
+|---|---|---|
+| `key` | `name`, `down` (true or false) | a key down or up; names as in [HTTP](#http). Send both. |
+| `touch` | `s` (1 down, 2 move, 0 up), `x`, `y` | the touchscreen, in screen pixels (T48S) |
+| `hook` | `off` | lifts (`true`) or replaces the handset |
+| `refresh` | | sends the whole screen again |
+| `audio` | `on` | starts or stops the loudspeaker's binary frames to this connection |
+| `boot` | `profile` | boots a profile |
+| `stop` | | powers the phone off |
+| `profiles`, `images`, `refs` | | asks for that message |
+| `profile` | `name`, `image`, and `model` and `boot` for a new one, or `id` to change one | makes or changes a profile |
+| `profile-copy`, `profile-reset`, `profile-delete` | `id` | Duplicate, Reset data, Delete |
+| `build` | `name`, `ref` (empty: the checkout's working copy; a ref of the checkout; or `github:REF`), `boot` (a profile id to boot on it after, or null) | builds an image; progress comes as `log` lines with `src` `build` |
+| `delete` | `name` | deletes an image no profile uses |
+| `delete-unused` | | deletes every image no profile uses |
+
+| Binary, first byte | Then | |
+|---|---|---|
+| `3` | 16 kHz mono signed 16-bit little-endian samples | the microphone, in 20 ms frames (320 samples) |
+
+### Example
+
+Node 22 or later, nothing to install: boots the T46S, opens the launcher with its first soft key and saves the screen.
+
+```js
+// node example.mjs
+import fs from 'node:fs';
+import zlib from 'node:zlib';
+import png from './bridge/png.js';   // in this repository
+
+const ws = new WebSocket('ws://localhost:8048/ws');
+ws.binaryType = 'arraybuffer';
+let hello, screen, state = {};
+const send = (o) => ws.send(JSON.stringify(o));
+const until = (test) => new Promise((r) => { const t = setInterval(() => test() && (clearInterval(t), r()), 50); });
+
+ws.onmessage = (e) => {
+  if (typeof e.data === 'string') {
+    const m = JSON.parse(e.data);
+    if (m.t === 'hello') { hello = m; screen = Buffer.alloc(m.w * m.h * 4); }
+    if (m.t === 'state') state = m.state;
+    return;
+  }
+  const b = Buffer.from(e.data);
+  if (b[0] !== 1 || !screen) return;
+  const x = b.readUInt16LE(1), y = b.readUInt16LE(3), w = b.readUInt16LE(5), h = b.readUInt16LE(7);
+  const px = zlib.inflateRawSync(b.subarray(9));
+  for (let r = 0; r < h; r++) px.copy(screen, ((y + r) * hello.w + x) * 4, r * w * 4, (r + 1) * w * 4);
+};
+await new Promise((r) => (ws.onopen = r));
+
+send({ t: 'boot', profile: 't46s' });
+await until(() => hello?.model === 't46s' && state.screen === 'idle');
+send({ t: 'key', name: 'soft1', down: true });
+send({ t: 'key', name: 'soft1', down: false });
+await until(() => state.screen === 'launcher');
+await new Promise((r) => setTimeout(r, 300));   // the last parts of the screen
+fs.writeFileSync('launcher.png', png.screenPNG(screen, hello.w, hello.h));
+process.exit(0);
+```
+
+For a picture alone, `GET /api/screenshot.png` is simpler; the WebSocket is for following the screen as it changes, the sound, or the microphone.
+
