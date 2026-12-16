@@ -16,6 +16,7 @@ let state = {};
 let status = { status: 'stopped', model: 't48s' };
 let images = [], current = null;
 let profiles = [], currentProfile = null, editing = null;
+let hasCheckout = true;   // a firmware checkout is mounted: the bridge says in 'refs'
 
 // the T48S: a touchscreen, no line or soft keys. The T46S: no touch, five line keys
 // each side of the screen and four soft keys under it.
@@ -56,7 +57,7 @@ function onJSON(m) {
     case 'status': status = m; showStatus(); break;
     case 'images': images = m.images; current = m.current; showImages(); showProfiles(); break;
     case 'profiles': profiles = m.profiles; currentProfile = m.current; showProfiles(); showImages(); break;
-    case 'refs': showRefs(m.refs); break;
+    case 'refs': hasCheckout = !!m.local; showRefs(m.refs); showImages(); break;
     case 'web': showWeb(m); break;
     case 'log': addLog(m.src, m.line); break;
     case 'logs': $('#log').textContent = ''; for (const l of m.lines) addLog(l.src, l.line); break;
@@ -423,7 +424,7 @@ function bytes(n) {
 function showImages() {
   const total = images.reduce((a, i) => a + (i.size || 0), 0);
   $('#images-total').textContent = images.length ? `${images.length} · ${bytes(total)}` : '';
-  const unused = images.filter((i) => i.name !== current && !profiles.some((p) => p.image === i.name));
+  const unused = images.filter((i) => !i.builtin && i.name !== current && !profiles.some((p) => p.image === i.name));
   $('#images-unused-row').hidden = !unused.length;
   $('#images-unused').textContent = `Delete unused (${unused.length}, ${bytes(unused.reduce((a, i) => a + (i.size || 0), 0))})`;
   $('#images-unused').onclick = () => {
@@ -434,23 +435,37 @@ function showImages() {
   if (!images.length) ul.innerHTML = '<li class="empty">No images yet.</li>';
   for (const i of images) {
     const users = profiles.filter((p) => p.image === i.name).map((p) => p.name);
-    const b = [['Rebuild', 'quiet', 'Build it again from the same source; a phone running it restarts', () => send({ t: 'build', name: i.name, ref: i.ref === 'working copy' ? '' : i.ref })]];
-    if (!users.length && i.name !== current) b.push(['Delete', 'quiet', '', () => { if (confirm(`Delete the image ${i.name}?`)) send({ t: 'delete', name: i.name }); }]);
+    const fromCopy = i.ref === 'working copy';
+    const b = fromCopy && !hasCheckout ? [] : [['Rebuild', 'quiet',
+      i.builtin ? 'Build it again from the same source, as an image of your own; a phone running it restarts' : 'Build it again from the same source; a phone running it restarts',
+      () => send({ t: 'build', name: i.name, ref: fromCopy ? '' : i.ref })]];
+    if (!i.builtin && !users.length && i.name !== current) b.push(['Delete', 'quiet', '', () => { if (confirm(`Delete the image ${i.name}?`)) send({ t: 'delete', name: i.name }); }]);
     ul.append(listRow(i.name === current ? 'current' : '', i.name + (i.name === current ? ' · booted' : ''),
-      `${i.desc} · ${bytes(i.size || 0)} · built ${new Date(i.built).toLocaleString()}${users.length ? ' · used by ' + users.join(', ') : ' · unused'}`, b));
+      `${i.desc}${i.builtin ? ' · built in' : ''} · ${bytes(i.size || 0)} · built ${new Date(i.built).toLocaleString()}${users.length ? ' · used by ' + users.join(', ') : ' · unused'}`, b));
   }
 }
 
+// what can be built: the working copy (with a checkout), then GitHub's releases and branches,
+// then the checkout's own refs
 function showRefs(refs) {
   const sel = $('#build-ref');
-  sel.length = 1;
-  for (const r of refs) sel.add(new Option(`${r.name}  ${r.date || ''}`, r.name));
+  const was = sel.value;
+  sel.innerHTML = '';
+  if (hasCheckout) sel.add(new Option('Working copy (uncommitted changes included)', ''));
+  const groups = new Map();
+  for (const r of refs) {
+    if (!groups.has(r.group)) { const g = document.createElement('optgroup'); g.label = r.group; groups.set(r.group, g); sel.append(g); }
+    groups.get(r.group).append(new Option(`${r.label}${r.date ? '  ' + r.date : ''}`, r.name));
+  }
+  if ([...sel.options].some((o) => o.value === was)) sel.value = was;
+  if (!$('#build-name').value) suggestName();
+}
+function suggestName() {
+  const v = $('#build-ref').value;
+  $('#build-name').value = v ? v.replace(/^github:/, '').replace(/^origin\//, '').replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 40) : 'working-copy';
 }
 
-$('#build-ref').addEventListener('change', (e) => {
-  const v = e.target.value;
-  $('#build-name').value = v ? v.replace(/^origin\//, '').replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 40) : 'working-copy';
-});
+$('#build-ref').addEventListener('change', suggestName);
 $('#build-form').addEventListener('submit', (e) => {
   e.preventDefault();
   send({ t: 'build', name: $('#build-name').value.trim(), ref: $('#build-ref').value, boot: $('#build-boot').checked ? currentProfile : null });

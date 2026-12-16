@@ -2,8 +2,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Build one bootable emulator image from the firmware source.
 #
-#   build-image.sh NAME          the firmware checkout as it is now (uncommitted changes included)
-#   build-image.sh NAME REF      a branch, tag or commit of it, via git archive (no network)
+#   build-image.sh NAME              the firmware checkout as it is now (uncommitted changes included)
+#   build-image.sh NAME REF          a branch, tag or commit of it, via git archive (no network)
+#   build-image.sh NAME github:REF   a release, tag, branch or commit of the firmware on GitHub,
+#                                    downloaded as GitHub's source archive (no checkout needed)
+#
+# The apps come from the apps checkout when there is one, otherwise from GitHub's source
+# archive of $T48_APPS_REF (default main). $T48_FW_GITHUB and $T48_APPS_GITHUB name the
+# repositories (default M0LTE/yealink-t48s and M0LTE/yealink-t48s-apps).
 #
 # The image lands in $T48_EMU_IMAGES/NAME: bin/ (t48-shell with the web
 # backends, t48-audiod), apps/ (libt48's examples and the apps repo's apps,
@@ -17,6 +23,9 @@ APPS_SRC=${T48_APPS_SRC:-/src/yealink-t48s-apps}
 IMAGES=${T48_EMU_IMAGES:-/var/lib/t48-emu/images}
 EMU=${T48_EMU_HOME:-/opt/t48-emu}
 APPS_SKIP=${APPS_SKIP-cameras}
+FW_GITHUB=${T48_FW_GITHUB:-M0LTE/yealink-t48s}
+APPS_GITHUB=${T48_APPS_GITHUB:-M0LTE/yealink-t48s-apps}
+APPS_REF=${T48_APPS_REF:-main}
 JOBS=$(nproc 2>/dev/null || echo 4)
 
 case "$NAME" in *[!A-Za-z0-9._-]*|''|.*) echo "bad image name: $NAME" >&2; exit 2;; esac
@@ -29,7 +38,27 @@ W=$IMAGES/.build-$NAME
 rm -rf "$W" && mkdir -p "$W/src" "$W/apps" "$W/appsrc"
 trap 'rm -rf "$W"' EXIT
 
-if [ -n "$REF" ]; then
+# GitHub's source archive of REPO at REF into DIR; prints the commit (git keeps it in the archive)
+fetch_github() {
+    repo=$1 ref=$2 dir=$3
+    curl -fsSL --retry 3 "https://codeload.github.com/$repo/tar.gz/$ref" -o "$W/src.tgz" \
+        || { echo "cannot download $repo at $ref from GitHub" >&2; exit 2; }
+    gzip -dc "$W/src.tgz" | git get-tar-commit-id
+    mkdir -p "$dir"
+    tar -xzf "$W/src.tgz" -C "$dir" --strip-components=1
+    rm -f "$W/src.tgz"
+}
+
+case "$REF" in *[!A-Za-z0-9._/:-]*) echo "bad ref: $REF" >&2; exit 2;; esac
+if [ "${REF#github:}" != "$REF" ]; then
+    GREF=${REF#github:}
+    echo "== source: $FW_GITHUB at $GREF, from GitHub"
+    COMMIT=$(fetch_github "$FW_GITHUB" "$GREF" "$W/src")
+    DESC="$GREF, $(printf %.7s "$COMMIT")"
+    echo "   $DESC"
+elif [ ! -d "$FW_SRC/shell" ]; then
+    echo "no firmware checkout at $FW_SRC: build a github: ref instead" >&2; exit 2
+elif [ -n "$REF" ]; then
     COMMIT=$(git -C "$FW_SRC" rev-parse --verify --quiet "$REF^{commit}") || { echo "no such ref: $REF" >&2; exit 2; }
     DESC=$(git -C "$FW_SRC" describe --always --tags "$COMMIT" 2>/dev/null || echo "$COMMIT")
     echo "== source: $REF ($DESC)"
@@ -58,6 +87,14 @@ echo "== apps"
 for a in clock tones lamps mic fliptest; do
     [ -d "$W/bin/libt48/examples/$a" ] && cp -r "$W/bin/libt48/examples/$a" "$W/apps/$a"
 done
+# the apps: the checkout if there is one, otherwise GitHub's
+if [ ! -d "$APPS_SRC/apps" ] && [ -f "$W/src/sdk/app.mk" ]; then
+    echo "   apps from $APPS_GITHUB at $APPS_REF, from GitHub"
+    if c=$(fetch_github "$APPS_GITHUB" "$APPS_REF" "$W/appsrc-gh"); then
+        APPS_SRC=$W/appsrc-gh
+        echo "   apps at $(printf %.7s "$c")"
+    fi
+fi
 # a stand-in SDK: the firmware's own app.mk, with libt48's source beside it
 if [ -f "$W/src/sdk/app.mk" ] && [ -d "$APPS_SRC/apps" ]; then
     mkdir -p "$W/sdk/share/t48" "$W/sdk/bin"

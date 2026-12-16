@@ -35,7 +35,13 @@ const WEB_RUN = path.join(RUN, 'web');          // t48-web's status file, which 
 const APPLY = path.join(HOME, 'scripts/apply.sh');
 const WEB_PORT = +(process.env.T48_EMU_WEB_PORT || 8049);   // where the host sees the phone's port 80
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
-const DEFAULT_IMAGE = 'working-copy';
+// images baked into the container (the Dockerfile builds the firmware's newest build there):
+// read-only, and shadowed by a built image of the same name
+const BUILTIN = process.env.T48_EMU_BUILTIN || path.join(HOME, 'images-builtin');
+const FW_GITHUB = process.env.T48_FW_GITHUB || 'M0LTE/yealink-t48s';
+// a firmware checkout mounted beside the emulator (docker-compose.yml); without one, images are
+// built from GitHub's source archives
+const HAS_CHECKOUT = fs.existsSync(path.join(FW_SRC, 'shell'));
 const MODELS = ['t48s', 't46s'];
 
 for (const d of [IMAGES, DATA, RUN]) fs.mkdirSync(d, { recursive: true });
@@ -89,9 +95,23 @@ function stopPhone() {
   })));
 }
 
+function imageDir(name) {
+  if (fs.existsSync(path.join(IMAGES, name, 'info.json'))) return path.join(IMAGES, name);
+  if (fs.existsSync(path.join(BUILTIN, name, 'info.json'))) return path.join(BUILTIN, name);
+  return path.join(IMAGES, name);
+}
+
 function readInfo(name) {
-  try { return JSON.parse(fs.readFileSync(path.join(IMAGES, name, 'info.json'), 'utf8')); }
+  const dir = imageDir(name);
+  try { return { ...JSON.parse(fs.readFileSync(path.join(dir, 'info.json'), 'utf8')), name, builtin: dir.startsWith(BUILTIN + path.sep) }; }
   catch { return null; }
+}
+
+// the image a new phone boots: the working copy when there is a checkout, else the newest built-in one
+function defaultImage() {
+  if (HAS_CHECKOUT) return { name: 'working-copy', ref: '' };
+  const b = listImages().filter((i) => i.builtin)[0];
+  return b ? { name: b.name, ref: b.ref } : { name: 'system-latest', ref: 'github:system-latest' };
 }
 
 // bytes on disk under a folder, links not followed
@@ -112,13 +132,13 @@ function treeSize(dir) {
 const sizes = new Map();   // image name -> { built, size }: an image does not change until it is rebuilt
 
 function listImages() {
-  let names = [];
-  try { names = fs.readdirSync(IMAGES).filter((n) => NAME_RE.test(n)); } catch { /* none yet */ }
-  return names.map((n) => {
+  const names = new Set();
+  for (const d of [IMAGES, BUILTIN]) try { for (const n of fs.readdirSync(d)) if (NAME_RE.test(n)) names.add(n); } catch { /* none */ }
+  return [...names].map((n) => {
     const info = readInfo(n);
     if (!info) return null;
     let s = sizes.get(n);
-    if (!s || s.built !== info.built) sizes.set(n, s = { built: info.built, size: treeSize(path.join(IMAGES, n)) });
+    if (!s || s.built !== info.built) sizes.set(n, s = { built: info.built, size: treeSize(imageDir(n)) });
     return { ...info, size: s.size };
   }).filter(Boolean).sort((a, b) => (a.built < b.built ? 1 : -1));
 }
@@ -148,7 +168,7 @@ function loadProfiles() {
   try { profiles = JSON.parse(fs.readFileSync(PROFILES, 'utf8')).filter((p) => ID_RE.test(p.id) && MODELS.includes(p.model)); return; }
   catch { /* first start, or from before profiles */ }
   // One profile per model, using the data each model had before profiles (DATA/t48s, DATA/t46s).
-  let image = DEFAULT_IMAGE;
+  let image = defaultImage().name;
   try { image = fs.readFileSync(path.join(VAR, 'last-image'), 'utf8').trim() || image; } catch { /* none */ }
   profiles = MODELS.map((m) => ({ id: m, name: m.toUpperCase(), model: m, image }));
   saveProfiles();
@@ -241,7 +261,7 @@ function importProfile(req, res) {
     const name = String(meta.name || 'Imported').trim().slice(0, 40) || 'Imported';
     let image = String(meta.image || '');
     const note = !NAME_RE.test(image) || !readInfo(image) ? `its image ${image.slice(0, 40)} is not built here` : '';
-    if (note) image = sup.image || (listImages()[0] || {}).name || DEFAULT_IMAGE;
+    if (note) image = sup.image || (listImages()[0] || {}).name || defaultImage().name;
     const p = { id: profileId(name), name, model: meta.model, image };
     const from = path.join(tmp, 'data');
     if (fs.existsSync(from)) fs.renameSync(from, path.join(DATA, p.id));
@@ -280,7 +300,7 @@ async function boot(id) {
   fs.writeFileSync(path.join(VAR, 'last-profile'), prof.id);
   broadcast(profilesMsg());
 
-  const img = path.join(IMAGES, name);
+  const img = imageDir(name);
   const data = path.join(DATA, prof.id);
   sup.web = null;
   const fresh = !fs.existsSync(path.join(data, 'config'));
@@ -342,7 +362,7 @@ async function boot(id) {
 function build(name, ref) {
   if (sup.building) { broadcast({ t: 'error', text: `Already building ${sup.building.name}` }); return; }
   if (!NAME_RE.test(name)) { broadcast({ t: 'error', text: 'An image name is letters, digits, dots, dashes and underscores' }); return; }
-  if (ref && !/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,199}$/.test(ref)) { broadcast({ t: 'error', text: 'That is not a ref' }); return; }
+  if (ref && !/^(github:)?[A-Za-z0-9][A-Za-z0-9._\/-]{0,199}$/.test(ref)) { broadcast({ t: 'error', text: 'That is not a ref' }); return; }
   const args = ref ? [name, ref] : [name];
   const p = spawn(path.join(HOME, 'scripts/build-image.sh'), args, { stdio: ['ignore', 'pipe', 'pipe'] });
   sup.building = { name, ref };
@@ -359,16 +379,49 @@ function build(name, ref) {
   }));
 }
 
-function refs(cb) {
-  execFile('git', ['-C', FW_SRC, 'for-each-ref', '--sort=-creatordate', '--count=200',
+// What the page offers to build: the firmware's releases and branches on GitHub (fetched at
+// most every ten minutes; GITHUB_TOKEN, if set, raises GitHub's limit), then the checkout's refs.
+let ghRefs = { at: 0, refs: [] };
+async function githubRefs() {
+  if (Date.now() - ghRefs.at < 10 * 60 * 1000) return ghRefs.refs;
+  const get = async (what) => {
+    const r = await fetch(`https://api.github.com/repos/${FW_GITHUB}/${what}?per_page=50`, {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 't48-emulator', ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) throw new Error(`GitHub: ${r.status}`);
+    return r.json();
+  };
+  try {
+    const [rel, br] = await Promise.all([get('releases'), get('branches')]);
+    ghRefs = { at: Date.now(), refs: [
+      ...rel.filter((x) => !x.draft).map((x) => ({ name: `github:${x.tag_name}`, group: 'GitHub releases',
+        label: `${x.tag_name}${x.prerelease ? ' (testing)' : ''}`, date: (x.published_at || '').slice(0, 10) })),
+      ...br.map((x) => ({ name: `github:${x.name}`, group: 'GitHub branches', label: x.name, date: '' })),
+    ] };
+  } catch (e) {
+    log('emu', `cannot list the firmware's releases on GitHub (${e.message})`);
+    ghRefs.at = Date.now() - 9 * 60 * 1000;   // try again in a minute
+  }
+  return ghRefs.refs;
+}
+
+function localRefs() {
+  if (!HAS_CHECKOUT) return Promise.resolve([]);
+  return new Promise((res) => execFile('git', ['-C', FW_SRC, 'for-each-ref', '--sort=-creatordate', '--count=200',
     '--format=%(refname:short)\t%(objecttype)\t%(creatordate:short)', 'refs/heads', 'refs/tags', 'refs/remotes'],
   (err, out) => {
-    if (err) return cb([]);
-    cb(out.trim().split('\n').filter(Boolean).map((l) => {
+    if (err) return res([]);
+    res(out.trim().split('\n').filter(Boolean).map((l) => {
       const [name, , date] = l.split('\t');
-      return { name, date };
+      return { name, group: 'This checkout', label: name, date };
     }).filter((r) => !r.name.endsWith('/HEAD')));
-  });
+  }));
+}
+
+async function refs(cb) {
+  const [gh, local] = await Promise.all([githubRefs(), localRefs()]);
+  cb({ refs: [...gh, ...local], local: HAS_CHECKOUT });
 }
 
 // ---------------------------------------------------------------- the phone's web setup page
@@ -382,14 +435,14 @@ function webWanted(data) {
 function webInfo() {
   let url = '';
   try { url = (fs.readFileSync(path.join(WEB_RUN, 'status'), 'utf8').match(/^url=(.*)$/m) || [])[1] || ''; } catch { /* not yet */ }
-  return { t: 'web', running: !!sup.web, port: WEB_PORT, phoneUrl: url, available: !!sup.image && fs.existsSync(path.join(IMAGES, sup.image, 'bin/t48-web')) };
+  return { t: 'web', running: !!sup.web, port: WEB_PORT, phoneUrl: url, available: !!sup.image && fs.existsSync(path.join(imageDir(sup.image), 'bin/t48-web')) };
 }
 let lastWeb = '';
 function broadcastWeb() { const w = webInfo(); const j = JSON.stringify(w); if (j !== lastWeb) { lastWeb = j; broadcast(w); } }
 
 function watchWeb() {
   if (sup.status !== 'running' || !sup.image || !sup.start) return broadcastWeb();
-  const img = path.join(IMAGES, sup.image), data = path.join(DATA, sup.profile);
+  const img = imageDir(sup.image), data = path.join(DATA, sup.profile);
   const bin = path.join(img, 'bin/t48-web');
   if (!sup.web && webWanted(data) && fs.existsSync(bin) && Date.now() - sup.webTried > 5000) {
     sup.webTried = Date.now();
@@ -490,7 +543,7 @@ function onText(c, s) {
     case 'refresh': toShell('R'); break;
     case 'audio': c.audio = !!m.on; break;
     case 'images': c.json({ t: 'images', images: listImages(), current: sup.image }); break;
-    case 'refs': refs((r) => c.json({ t: 'refs', refs: r })); break;
+    case 'refs': refs((r) => c.json({ t: 'refs', ...r })); break;
     case 'profiles': c.json(profilesMsg()); break;
     case 'boot': boot(String(m.profile || '')); break;
     case 'profile': saveProfile(c, m); break;
@@ -510,6 +563,7 @@ function onText(c, s) {
     case 'delete': {
       const n = String(m.name || '');
       if (!NAME_RE.test(n) || n === sup.image) { c.json({ t: 'error', text: 'Cannot delete the running image' }); break; }
+      if (!fs.existsSync(path.join(IMAGES, n))) { c.json({ t: 'error', text: `${n} is built into the emulator and stays` }); break; }
       const users = profiles.filter((p) => p.image === n).map((p) => p.name);
       if (users.length) { c.json({ t: 'error', text: `${n} is the image of ${users.join(', ')}: give ${users.length > 1 ? 'them' : 'it'} another first` }); break; }
       deleteImage(n);
@@ -518,7 +572,7 @@ function onText(c, s) {
     }
     case 'delete-unused': {
       // every image no profile boots, other than the one running and the one being built
-      const gone = listImages().map((i) => i.name)
+      const gone = listImages().filter((i) => !i.builtin).map((i) => i.name)
         .filter((n) => n !== sup.image && !(sup.building && sup.building.name === n) && !profiles.some((p) => p.image === n));
       for (const n of gone) deleteImage(n);
       if (gone.length) log('emu', `deleted unused images: ${gone.join(', ')}`);
@@ -605,7 +659,8 @@ loadProfiles();
   const prof = profiles.find((p) => p.id === last) || profiles[0];
   if (!prof) return status('stopped', 'no profiles: make one in the panel');
   if (readInfo(prof.image)) return boot(prof.id);
-  if (prof.image === DEFAULT_IMAGE && await build(DEFAULT_IMAGE, '')) return boot(prof.id);
+  const def = defaultImage();
+  if (prof.image === def.name && await build(def.name, def.ref)) return boot(prof.id);
   status('stopped', `${prof.name} boots ${prof.image}, which is not built`);
 })();
 
