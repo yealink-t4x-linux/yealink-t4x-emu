@@ -186,12 +186,14 @@ function profileId(name) {
   return id;
 }
 
-function saveProfile(c, m) {
+// These answer { profile } or { error }, for the page's messages and the HTTP API alike.
+function saveProfile(m) {
   const name = String(m.name || '').trim().slice(0, 40);
   const image = String(m.image || '');
-  if (!name) return c.json({ t: 'error', text: 'A profile needs a name' });
-  if (!NAME_RE.test(image) || !readInfo(image)) return c.json({ t: 'error', text: `No image called ${image}` });
+  if (!name) return { error: 'A profile needs a name' };
+  if (!NAME_RE.test(image) || !readInfo(image)) return { error: `No image called ${image.slice(0, 40)}` };
   let p = m.id && profiles.find((q) => q.id === m.id);
+  if (m.id && !p) return { error: `No profile ${String(m.id).slice(0, 40)}`, missing: true };
   if (p) {
     const changed = p.image !== image;
     p.name = name;
@@ -200,18 +202,20 @@ function saveProfile(c, m) {
     if (changed && sup.profile === p.id && sup.status === 'running') boot(p.id);   // the running phone moves to the new image
   } else {
     const model = String(m.model || '');
-    if (!MODELS.includes(model)) return c.json({ t: 'error', text: 'Pick a model' });
+    if (!MODELS.includes(model)) return { error: `Pick a model: ${MODELS.join(' or ')}` };
     p = { id: profileId(name), name, model, image };
     profiles.push(p);
     saveProfiles();
+    log('emu', `profile ${p.name} made: ${p.model}, ${p.image}`);
     if (m.boot) boot(p.id);
   }
+  return { profile: p };
 }
 
 // a copy of a profile, data and all, to try something on without touching the original
-function duplicateProfile(c, id) {
+function duplicateProfile(id) {
   const src = profiles.find((q) => q.id === id);
-  if (!src) return;
+  if (!src) return { error: `No profile ${id}`, missing: true };
   const name = `${src.name} copy`.slice(0, 40);
   const p = { id: profileId(name), name, model: src.model, image: src.image };
   const from = path.join(DATA, src.id);
@@ -219,15 +223,17 @@ function duplicateProfile(c, id) {
   profiles.push(p);
   saveProfiles();
   log('emu', `profile ${src.name} copied to ${p.name}`);
+  return { profile: p };
 }
 
 // the profile stays; its data goes, so it starts as a new phone
-function resetProfile(c, id) {
+function resetProfile(id) {
   const p = profiles.find((q) => q.id === id);
-  if (!p) return;
-  if (sup.profile === id && sup.procs.length) return c.json({ t: 'error', text: `${p.name} is running: power it off first` });
+  if (!p) return { error: `No profile ${id}`, missing: true };
+  if (sup.profile === id && sup.procs.length) return { error: `${p.name} is running: power it off first`, busy: true };
   fs.rmSync(path.join(DATA, id), { recursive: true, force: true });
   log('emu', `profile ${p.name}: data wiped`);
+  return { profile: p };
 }
 
 // Export: a .tar.gz of profile.json (name, model, image) and data/. Import makes a new profile from one.
@@ -279,15 +285,18 @@ function importProfile(req, res) {
   });
 }
 
-function deleteProfile(c, id) {
+function say(c, r) { if (r.error) c.json({ t: 'error', text: r.error }); }
+
+function deleteProfile(id) {
   const p = profiles.find((q) => q.id === id);
-  if (!p) return;
-  if (sup.profile === id && sup.procs.length) return c.json({ t: 'error', text: `${p.name} is running: power it off first` });
+  if (!p) return { error: `No profile ${id}`, missing: true };
+  if (sup.profile === id && sup.procs.length) return { error: `${p.name} is running: power it off first`, busy: true };
   profiles = profiles.filter((q) => q !== p);
   fs.rmSync(path.join(DATA, id), { recursive: true, force: true });
   if (sup.profile === id) sup.profile = null;
   saveProfiles();
   log('emu', `profile ${p.name} deleted, with its data`);
+  return { profile: p };
 }
 
 async function boot(id) {
@@ -614,10 +623,10 @@ function onText(c, s) {
     case 'refs': refs((r) => c.json({ t: 'refs', ...r })); break;
     case 'profiles': c.json(profilesMsg()); break;
     case 'boot': boot(String(m.profile || '')); break;
-    case 'profile': saveProfile(c, m); break;
-    case 'profile-delete': deleteProfile(c, String(m.id || '')); break;
-    case 'profile-copy': duplicateProfile(c, String(m.id || '')); break;
-    case 'profile-reset': resetProfile(c, String(m.id || '')); break;
+    case 'profile': say(c, saveProfile(m)); break;
+    case 'profile-delete': say(c, deleteProfile(String(m.id || ''))); break;
+    case 'profile-copy': say(c, duplicateProfile(String(m.id || ''))); break;
+    case 'profile-reset': say(c, resetProfile(String(m.id || ''))); break;
     case 'build': {
       const name = String(m.name || ''), on = m.boot ? profiles.find((p) => p.id === m.boot) : null;
       build(name, m.ref ? String(m.ref) : '').then((ok) => {
@@ -691,6 +700,7 @@ function readJSON(req) {
 async function api(req, res, p) {
   const send = (code, o) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o) + '\n'); };
   const bad = (text) => send(400, { error: text });
+  if (req.method === 'DELETE' && !originOK(req)) return send(403, { error: 'not from this page' });
   if (req.method === 'POST') {
     if (!originOK(req)) return send(403, { error: 'not from this page' });
     if (!/^application\/json\b/.test(req.headers['content-type'] || '')) return send(415, { error: 'send JSON (Content-Type: application/json)' });
@@ -760,6 +770,25 @@ async function api(req, res, p) {
       return send(200, apiStatus());
     }
   }
+  // profiles: POST /api/profiles makes one; /api/profiles/ID changes, copies, wipes or deletes it
+  const pm = /^\/api\/profiles\/([a-z0-9][a-z0-9-]{0,39})(\/(copy|reset))?$/.exec(p);
+  const answer = (r, made) => r.error ? send(r.missing ? 404 : r.busy ? 409 : 400, { error: r.error }) : send(made ? 201 : 200, { profile: r.profile });
+  if (route === 'POST /api/profiles') {
+    const image = m.image ? String(m.image) : (sup.image || defaultImage().name);
+    return answer(saveProfile({ name: m.name, model: m.model, image, boot: !!m.boot }), true);
+  }
+  if (pm && req.method === 'GET' && !pm[2]) {
+    const prof = profiles.find((x) => x.id === pm[1]);
+    return prof ? send(200, { profile: prof, running: sup.profile === prof.id && sup.procs.length > 0 }) : send(404, { error: `No profile ${pm[1]}` });
+  }
+  if (pm && req.method === 'POST' && !pm[2]) {
+    const prof = profiles.find((x) => x.id === pm[1]);
+    if (!prof) return send(404, { error: `No profile ${pm[1]}` });
+    return answer(saveProfile({ id: prof.id, name: m.name ?? prof.name, image: m.image ?? prof.image }));
+  }
+  if (pm && req.method === 'POST' && pm[3] === 'copy') return answer(duplicateProfile(pm[1]), true);
+  if (pm && req.method === 'POST' && pm[3] === 'reset') return answer(resetProfile(pm[1]));
+  if (pm && req.method === 'DELETE' && !pm[2]) return answer(deleteProfile(pm[1]));
   return send(404, { error: `no ${route}: see docs/api.md` });
 }
 

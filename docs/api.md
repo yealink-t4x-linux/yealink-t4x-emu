@@ -20,12 +20,18 @@ Only this machine may connect: requests must name `localhost`, `127.0.0.1` or `[
 | `POST /api/boot {"profile", "timeout"}` | boots a profile (default: the current one) and waits for its first screen | the status, 200, or 504 if it was not up in time |
 | `POST /api/power-off` | | the status |
 | `GET /api/profiles` | | `profiles` (`id`, `name`, `model`, `image`), `current` |
+| `POST /api/profiles {"name", "model", "image", "boot"}` | makes a profile: a new phone with no data. `model` is `t48s` or `t46s`; `image` defaults to the running one (else the default); `boot: true` boots it | 201 `{"profile"}`, with its `id` |
+| `GET /api/profiles/ID` | | `profile`, and `running` |
+| `POST /api/profiles/ID {"name", "image"}` | renames it or moves it to another image (either may be left out); a running phone reboots on the new image | `{"profile"}` |
+| `POST /api/profiles/ID/copy` | a copy, data and all, named "NAME copy" | 201 `{"profile"}` |
+| `POST /api/profiles/ID/reset` | wipes its data (settings, history, apps), so it starts as a new phone | `{"profile"}`, or 409 while it runs |
+| `DELETE /api/profiles/ID` | deletes it and its data | `{"profile"}`, or 409 while it runs: power it off first |
 | `GET /api/images` | | `images` (`name`, `ref`, `desc`, `built`, `size`, `builtin`), `current` |
 | `GET /api/log?n=100` | | the last `n` log lines (`src`, `line`) |
 | `GET /profiles/ID/export` | | the profile as a `.tar.gz`: `profile.json` (name, model, image) and `data/` |
 | `POST /profiles/import` | makes a new profile from an export (the body is the `.tar.gz`, any content type) | `{"ok": true, "id", "note"}`; `note` says when its image isn't built here and another was given |
 
-With the phone off, the requests that need it answer 409.
+With the phone off, the requests that need it answer 409. A profile that isn't there answers 404; a bad request answers 400 with `error` saying why. `DELETE` has the same checks as a POST except that it needs no body.
 
 **Keys**, as the firmware names them: `0`-`9`, `star`, `hash`, `up`, `down`, `left`, `right`, `ok`, `x`, `volup`, `voldown`, `speaker`, `mute`, `headset`, `message`, `hold`, `redial`, `transfer`, and on the T46S `soft1`-`soft4`. Hold `x` (`"ms": 1500`) for Home.
 
@@ -44,6 +50,16 @@ curl -s "$E/api/screenshot.png" -o launcher.png
 post /api/key '{"name":"x"}'                        # back
 post /api/hook '{"off":true}'                       # lift the handset: dial tone
 curl -s "$E/api/status" | python3 -m json.tool
+```
+
+A phone of its own for a test, thrown away afterwards:
+
+```sh
+id=$(post /api/profiles '{"name":"Test","model":"t46s"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["profile"]["id"])')
+post /api/boot "{\"profile\":\"$id\"}"
+# ... the test ...
+post /api/power-off '{}'
+curl -s -X DELETE "$E/api/profiles/$id"
 ```
 
 The T46S has no touchscreen: use its soft keys, `post /api/key '{"name":"soft1"}'` for Apps.

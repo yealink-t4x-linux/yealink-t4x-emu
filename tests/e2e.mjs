@@ -169,7 +169,7 @@ async function profileTools() {
 // the HTTP API (docs/api.md), on the T48S as it is left by bootModel
 async function httpApi() {
   const call = async (method, p, body) => {
-    const r = await fetch(new URL(p, BASE), method === 'GET' ? {} : { method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
+    const r = await fetch(new URL(p, BASE), method === 'GET' ? {} : { method, body: body === undefined ? undefined : JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
     return { status: r.status, type: r.headers.get('content-type') || '', body: r.headers.get('content-type')?.startsWith('application/json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
   };
   const t48 = em.profiles.find((p) => p.model === 't48s');
@@ -200,6 +200,35 @@ async function httpApi() {
   check(r.status === 415, 'API: a POST that is not JSON is refused (a form on another site cannot send JSON)');
   r = await fetch(new URL('/api/key', BASE), { method: 'POST', body: '{"name":"x"}', headers: { 'Content-Type': 'application/json', Origin: 'https://example.com' } });
   check(r.status === 403, 'API: another site\'s page is refused');
+
+  // profiles: make, read, rename, copy, wipe, boot and delete
+  r = await call('POST', '/api/profiles', { name: 'CI api', model: 't46s' });
+  check(r.status === 201 && r.body.profile.model === 't46s' && r.body.profile.image, 'API: make a profile', JSON.stringify(r.body));
+  const id = r.body.profile.id;
+  r = await call('GET', `/api/profiles/${id}`);
+  check(r.status === 200 && r.body.profile.name === 'CI api' && r.body.running === false, 'API: read a profile');
+  r = await call('POST', `/api/profiles/${id}`, { name: 'CI api 2' });
+  check(r.status === 200 && r.body.profile.name === 'CI api 2', 'API: rename a profile');
+  r = await call('POST', `/api/profiles/${id}/copy`, {});
+  check(r.status === 201 && r.body.profile.id !== id && r.body.profile.model === 't46s', 'API: copy a profile');
+  const copy = r.body.profile.id;
+  r = await call('POST', `/api/profiles/${id}/reset`, {});
+  check(r.status === 200, 'API: wipe a profile\'s data');
+  r = await call('POST', '/api/boot', { profile: id });
+  check(r.status === 200 && r.body.model === 't46s' && r.body.profile === id, 'API: boot the new profile');
+  r = await call('DELETE', `/api/profiles/${id}`);
+  check(r.status === 409, 'API: the running profile is not deleted');
+  r = await call('POST', '/api/power-off', {});
+  for (const x of [id, copy]) {
+    r = await call('DELETE', `/api/profiles/${x}`);
+    check(r.status === 200, `API: delete ${x}`);
+  }
+  r = await call('GET', `/api/profiles/${id}`);
+  check(r.status === 404, 'API: a deleted profile is gone');
+  r = await call('POST', '/api/profiles', { name: 'x', model: 't99' });
+  check(r.status === 400, 'API: an unknown model is refused');
+  r = await fetch(new URL(`/api/profiles/${t48.id}`, BASE), { method: 'DELETE', headers: { Origin: 'https://example.com' } });
+  check(r.status === 403, 'API: another site cannot delete a profile');
 }
 
 // a SIP call from a profile of its own to a far end in the container, through baresip and the
