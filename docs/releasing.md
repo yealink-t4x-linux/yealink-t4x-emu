@@ -18,6 +18,8 @@ docker run --init --tmpfs /run/t48-emu -p 127.0.0.1:8048:8048 -p 127.0.0.1:8049:
 
 Builds the container, starts it and runs [tests/e2e.mjs](../tests/e2e.mjs) against it: the bridge's refusal of other sites, both models' screens, keys, touch, handset and sound, the HTTP API, the profile tools, and a SIP call to a far end in the container ([tests/far-end.sh](../tests/far-end.sh)) whose tone must reach the page. The pictures of each model's screen and the logs are the run's artifact `e2e`. Pull requests and runs on other branches stop there and publish nothing.
 
+**Docs don't build.** A push or pull request that changes only Markdown, `docs/`, `LICENSE`, `.env.example` or `.gitignore` starts no run. Tags always run. If `main` is ever protected with this workflow as a required check, a docs-only pull request would wait for it for ever: make the check apply only when it runs, or drop `paths-ignore` from `pull_request`.
+
 ## A testing release
 
 Merge to `main`. To publish again without a commit, for instance after a firmware change: `gh workflow run build.yml --ref main`.
