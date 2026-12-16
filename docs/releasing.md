@@ -7,7 +7,7 @@ The emulator is published as a container on ghcr.io, by [.github/workflows/build
 | `testing`, `sha-COMMIT` | the newest build of `main` | every push to `main` that changes more than docs, a run started by hand on `main`, and a daily run |
 | `vX.Y.Z`, `X.Y.Z`, `X.Y`, `stable`, `latest` | a release | pushing a `v*` tag |
 
-Every image is for linux/amd64 and linux/arm64 and has one firmware image built in: the firmware's `system-latest` (its testing build) at the time it was made. The daily run keeps `testing` up to date with the firmware without a commit here. Run it with:
+Every image is for linux/amd64 and linux/arm64 (each built on a GitHub runner of its own kind, since the firmware and baresip compile while the image is made) and has one firmware image built in: the firmware's `system-latest` (its testing build) at the time it was made. The daily run keeps `testing` up to date with the firmware without a commit here. Run it with:
 
 ```
 docker run --init --tmpfs /run/t48-emu -p 127.0.0.1:8048:8048 -p 127.0.0.1:8049:80 \
@@ -16,7 +16,7 @@ docker run --init --tmpfs /run/t48-emu -p 127.0.0.1:8048:8048 -p 127.0.0.1:8049:
 
 ## Every run
 
-Builds the container, starts it and runs [tests/e2e.mjs](../tests/e2e.mjs) against it: the bridge's refusal of other sites, both models' screens, keys, touch, handset and sound, and the profile tools. The pictures of each model's screen and the logs are the run's artifact `e2e`. Pull requests and runs on other branches stop there and publish nothing.
+Builds the container, starts it and runs [tests/e2e.mjs](../tests/e2e.mjs) against it: the bridge's refusal of other sites, both models' screens, keys, touch, handset and sound, the HTTP API, the profile tools, and a SIP call to a far end in the container ([tests/far-end.sh](../tests/far-end.sh)) whose tone must reach the page. The pictures of each model's screen and the logs are the run's artifact `e2e`. Pull requests and runs on other branches stop there and publish nothing.
 
 ## A testing release
 
