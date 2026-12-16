@@ -11,7 +11,7 @@ Only this machine may connect: requests must name `localhost`, `127.0.0.1` or `[
 
 | Request | Does | Answer |
 |---|---|---|
-| `GET /api/status` | | `status`, `profile`, `image`, `model`, `building`, `screen` (`w`, `h`, `touch`), `state` (below) |
+| `GET /api/status` | | `status`, `profile`, `image`, `model`, `getting`, `screen` (`w`, `h`, `touch`), `state` (below) |
 | `GET /api/screenshot.png` | | the screen as a PNG at its own size, 800x480 or 480x272, as the phone drew it |
 | `GET /api/wait?KEY=VALUE&timeout=MS` | waits until every `KEY` of the state has that value (at most 60 s; default 10 s) | 200 `{"matched": true, "state"}`, or 408 when it timed out |
 | `POST /api/key {"name", "action", "ms"}` | a key: `action` `press` (default; held `ms`, default 100), `down` or `up` | `{"ok": true}` |
@@ -26,10 +26,14 @@ Only this machine may connect: requests must name `localhost`, `127.0.0.1` or `[
 | `POST /api/profiles/ID/copy` | a copy, data and all, named "NAME copy" | 201 `{"profile"}` |
 | `POST /api/profiles/ID/reset` | wipes its data (settings, history, apps), so it starts as a new phone | `{"profile"}`, or 409 while it runs |
 | `DELETE /api/profiles/ID` | deletes it and its data | `{"profile"}`, or 409 while it runs: power it off first |
-| `GET /api/images` | | `images` (`name`, `ref`, `desc`, `built`, `size`, `builtin`), `current` |
+| `GET /api/images` | | `images` (below), `current` |
+| `GET /api/releases` | | `releases` (`tag`, `label`, `date`): the firmware's releases with an emulator image for this machine, newest first |
+| `POST /api/images {"tag", "name"}` | downloads the firmware release `tag` as the image `name` (default: the tag), checks it and waits | `{"image"}`, 409 while another download runs, or 502 with the reason in the log |
 | `GET /api/log?n=100` | | the last `n` log lines (`src`, `line`) |
 | `GET /profiles/ID/export` | | the profile as a `.tar.gz`: `profile.json` (name, model, image) and `data/` |
-| `POST /profiles/import` | makes a new profile from an export (the body is the `.tar.gz`, any content type) | `{"ok": true, "id", "note"}`; `note` says when its image isn't built here and another was given |
+| `POST /profiles/import` | makes a new profile from an export (the body is the `.tar.gz`, any content type) | `{"ok": true, "id", "note"}`; `note` says when its image isn't here, or doesn't boot here, and another was given |
+
+**An image** is the firmware's `info.json` (`version`, `commit`, `built`, `arch`, `base`, `emu`: its emulator level, `api`: its app API level) and the emulator's view of it: `name`, `tag` (the release it was downloaded from; empty when built here), `builtin`, `local` (built in a firmware checkout), `ok` (it boots here), `why` (if not, why not), `desc` and `size`.
 
 With the phone off, the requests that need it answer 409. A profile that isn't there answers 404; a bad request answers 400 with `error` saying why. `DELETE` has the same checks as a POST except that it needs no body.
 
@@ -72,14 +76,14 @@ The T46S has no touchscreen: use its soft keys, `post /api/key '{"name":"soft1"}
 
 | `t` | Fields | When |
 |---|---|---|
-| `status` | `status` (`running`, `stopping`, `stopped`), `detail`, `profile`, `image`, `model`, `building` (an image name or null) | on connecting, and whenever any of it changes |
-| `hello` | `w`, `h`, `touch`, `softkeys`, `model` | when a phone has booted: the screen's size and what the model has |
+| `status` | `status` (`running`, `stopping`, `stopped`), `detail`, `profile`, `image`, `model`, `getting` (an image name or null) | on connecting, and whenever any of it changes |
+| `hello` | `w`, `h`, `touch`, `softkeys`, `model`, `emu` | when a phone has booted: the screen's size and what the model has |
 | `state` | `state`: the phone's state, as in [HTTP](#http) | when it changes (the shell is asked every 50 ms) |
 | `profiles` | `profiles` (`id`, `name`, `model`, `image`), `current` | on connecting, and when they change |
-| `images` | `images` (`name`, `ref`, `commit`, `desc`, `built`, `size`, `builtin`), `current` | on connecting, after builds and deletes, and when asked |
-| `refs` | `refs` (`name`, `group`, `label`, `date`), `local` (a firmware checkout is mounted) | when asked: what can be built |
+| `images` | `images` (as in [HTTP](#http)), `current` | on connecting, after downloads and deletes, and when asked |
+| `releases` | `releases` (`tag`, `label`, `date`) | when asked: what can be downloaded |
 | `web` | `running`, `port`, `phoneUrl`, `available` | the phone's web setup page, when it changes |
-| `log` | `src` (`shell`, `audiod`, `sip`, `web`, `build`, `emu`), `line` | each line from the phone's programs, builds and the bridge |
+| `log` | `src` (`shell`, `audiod`, `sip`, `web`, `get`, `emu`), `line` | each line from the phone's programs, downloads and the bridge |
 | `logs` | `lines`: the last 400 `log`s | on connecting |
 | `error` | `text` | something asked for could not be done |
 
@@ -99,10 +103,11 @@ The T46S has no touchscreen: use its soft keys, `post /api/key '{"name":"soft1"}
 | `audio` | `on` | starts or stops the loudspeaker's binary frames to this connection |
 | `boot` | `profile` | boots a profile |
 | `stop` | | powers the phone off |
-| `profiles`, `images`, `refs` | | asks for that message |
+| `profiles`, `images`, `releases` | | asks for that message |
 | `profile` | `name`, `image`, and `model` and `boot` for a new one, or `id` to change one | makes or changes a profile |
 | `profile-copy`, `profile-reset`, `profile-delete` | `id` | Duplicate, Reset data, Delete |
-| `build` | `name`, `ref` (empty: the checkout's working copy; a ref of the checkout; or `github:REF`), `boot` (a profile id to boot on it after, or null) | builds an image; progress comes as `log` lines with `src` `build` |
+| `get` | `tag`, `name` (default: the tag), `boot` (a profile id to boot on it after, or null) | downloads an image; progress comes as `log` lines with `src` `get` |
+| `reboot` | | boots the running profile again: after rebuilding a local image |
 | `delete` | `name` | deletes an image no profile uses |
 | `delete-unused` | | deletes every image no profile uses |
 

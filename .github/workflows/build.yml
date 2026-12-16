@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Build the emulator's container, test it, and publish it to ghcr.io (docs/releasing.md).
 #
-# Every run builds the container (with the firmware's newest build compiled in) and runs
+# Every run builds the container (with a firmware image built in, downloaded from the firmware's
+# releases for that platform) and runs
 # tests/e2e.mjs against it; its pictures and logs are the run's artifacts. Then, as the
 # firmware's channels do:
 #   main (a push, a run started by hand, or the daily run that picks up new firmware):
 #       publishes ghcr.io/yealink-t4x-linux/yealink-t4x-emu:testing and :sha-COMMIT
 #   a v* tag: publishes :vX.Y.Z, :X.Y.Z, :X.Y, :stable and :latest, and makes the GitHub release
 # Pull requests and runs on other branches publish nothing. Images are for linux/amd64 and
-# linux/arm64, each built on a runner of its own kind (the firmware and baresip compile at
-# build time, far too slowly under emulation), then joined under each tag. A push or pull request
+# linux/arm64, each built on a runner of its own kind (each downloads the firmware's image for
+# its own platform), then joined under each tag. main builds in the firmware's system-latest;
+# a v* tag the firmware release named in FIRMWARE_RELEASE. A push or pull request
 # that changes only docs (Markdown, docs/, LICENSE, .env.example, .gitignore) does not build;
 # a tag always does, as GitHub does not filter tags by path.
 name: build
@@ -34,8 +36,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 env:
-  FW_GITHUB: M0LTE/yealink-t48s
-  APPS_GITHUB: M0LTE/yealink-t48s-apps
+  FW_GITHUB: yealink-t4x-linux/yealink-t4x-linux
 
 jobs:
   test:
@@ -43,17 +44,21 @@ jobs:
     timeout-minutes: 40
     outputs:
       stamp: ${{ steps.stamp.outputs.stamp }}
+      fw: ${{ steps.stamp.outputs.fw }}
     steps:
       - uses: actions/checkout@v4
 
-      # the firmware's and apps' current commits: a new one builds the built-in image afresh
-      - name: Source commits
+      # the firmware release to build in, and its current commit: a new build of it is
+      # downloaded afresh rather than taken from the cache
+      - name: Firmware
         id: stamp
         run: |
-          fw=$(git ls-remote "https://github.com/$FW_GITHUB" refs/tags/system-latest | cut -c1-12)
-          apps=$(git ls-remote "https://github.com/$APPS_GITHUB" refs/heads/main | cut -c1-12)
-          echo "firmware system-latest $fw, apps main $apps"
-          echo "stamp=fw-$fw-apps-$apps" >> "$GITHUB_OUTPUT"
+          case "$GITHUB_REF" in refs/tags/v*) tag=$(cat FIRMWARE_RELEASE) ;; *) tag=system-latest ;; esac
+          fw=$(git ls-remote "https://github.com/$FW_GITHUB" "refs/tags/$tag" | cut -c1-12)
+          [ -n "$fw" ] || { echo "::error::the firmware has no release $tag"; exit 1; }
+          echo "firmware $tag at $fw"
+          echo "fw=$tag" >> "$GITHUB_OUTPUT"
+          echo "stamp=fw-$tag-$fw" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
 
@@ -63,7 +68,9 @@ jobs:
           context: .
           load: true
           tags: t48-emu:ci
-          build-args: SRC_STAMP=${{ steps.stamp.outputs.stamp }}
+          build-args: |
+            FW_TAG=${{ steps.stamp.outputs.fw }}
+            SRC_STAMP=${{ steps.stamp.outputs.stamp }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -82,7 +89,7 @@ jobs:
         run: |
           mkdir -p tests/out
           docker logs emu > tests/out/container.log 2>&1 || true
-          docker exec emu cat /opt/t48-emu/images-builtin/system-latest/info.json > tests/out/built-in-image.json 2>/dev/null || true
+          docker exec emu sh -c 'cat /opt/t48-emu/images-builtin/*/info.json' > tests/out/built-in-image.json 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -133,7 +140,9 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=true
-          build-args: SRC_STAMP=${{ needs.test.outputs.stamp }}
+          build-args: |
+            FW_TAG=${{ needs.test.outputs.fw }}
+            SRC_STAMP=${{ needs.test.outputs.stamp }}
           cache-from: type=gha,scope=${{ steps.name.outputs.arch }}
           cache-to: type=gha,mode=max,scope=${{ steps.name.outputs.arch }}
 
@@ -214,7 +223,7 @@ jobs:
               docker run --init --tmpfs /run/t48-emu -p 127.0.0.1:8048:8048 -p 127.0.0.1:8049:80 \\
                   -v "\$PWD/state:/var/lib/t48-emu" ${IMAGE}:${GITHUB_REF_NAME}
 
-          then open http://localhost:8048/. Built in: the firmware's system-latest as of this build
+          then open http://localhost:8048/. Built in: the firmware's ${{ needs.test.outputs.fw }}
           (${{ needs.test.outputs.stamp }}). Also tagged :stable and :latest.
           EOF
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md --generate-notes

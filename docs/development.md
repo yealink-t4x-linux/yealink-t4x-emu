@@ -9,27 +9,24 @@ How it is put together, how to change it, and what is missing. [CONTRIBUTING.md]
  ┌───────────────────────────┐  WebSocket   ┌──────────────────────────────────────────┐
  │ models/MODEL.svg + canvas │◄────────────►│ bridge/server.js (Node, no dependencies) │
  │ keys, touch, handset      │  JSON input  │   serves web/, supervises the phone,     │
- │ lamps, backlight          │  screen parts│   builds images                          │
+ │ lamps, backlight          │  screen parts│   downloads images                       │
  │ AudioWorklet ◄── 16 kHz ──│  PCM in/out  │      │ screen.sock          │ audio.sock   │
  │ getUserMedia ─────────────│              │ t48-shell (be_web.c)    t48-audiod (hw_web.c)│
  └───────────────────────────┘              │      └── apps (socket + shared memory) ─┘  │
                                             └──────────────────────────────────────────┘
 ```
 
-The firmware already hides its hardware behind two small interfaces. This project adds one backend to each, linked in at build time, and leaves the firmware's source untouched:
+The emulator runs the firmware's own programs, built for a PC by the firmware itself: an **emulator image** ([its docs/emu-protocol.md](https://github.com/yealink-t4x-linux/yealink-t4x-linux/blob/main/docs/emu-protocol.md)). The firmware's shell and audio service each have a backend for the emulator (`t48-sim --emu`, `t48-audiod --backend web:`), and the bridge talks to them over two Unix sockets. Nothing here is compiled.
 
-| File | Replaces | Does |
-|---|---|---|
-| [native/be_web.c](../native/be_web.c) | the shell's `be_sim` backend (the original is compiled in as `be_sim_script`) | Sends changed parts of the 800×480 screen, at most 60 a second, and the lamps, backlight, call and route state from `shell_state()`. Takes keys, touches and the hook switch. With `--script` or `--shot` it hands everything to the original simulator, so the firmware's own tests still run against this build. |
-| [native/hw_web.c](../native/hw_web.c) | the audio service's `hw_null_new()` (the original is kept as `hw_null_new_orig`) | `--mic web:PATH` selects it. Carries 16 kHz mono 16-bit sound both ways over a socket, clocked by a 20 ms timer like the null backend, with a buffer that soaks up the browser's clock drift. |
-| [native/Makefile](../native/Makefile) | | Builds libt48, the shell and the audio service from any firmware tree into an output folder. |
-| [scripts/build-image.sh](../scripts/build-image.sh) | | Builds one image from the working copy or a git ref: the shell, audio service, `t48-web` and the apps (using the firmware's `sdk/app.mk`). |
-| [scripts/apps/](../scripts/apps) | | Extra build options for an app, added to its own Makefile (UberSDR: TLS). |
-| [scripts/apply.sh](../scripts/apply.sh) | the phone's `t48-apply` | Run by the shell and `t48-web` when settings change. Here there is nothing to restart, so it only logs. |
-| [bridge/](../bridge) | | HTTP and WebSocket server, process supervisor and image builds. |
-| [web/](../web) | | The page: [app.js](../web/app.js), and [audio-worklet.js](../web/audio-worklet.js) (jitter buffer, resampling, microphone at 16 kHz). |
-| [web/models/](../web/models) | | One drawing for each model, with named layers for the screen, keys, lamps and handset. [Its README](../web/models/README.md) says how to redraw one. |
-| [tools/layer-faceplate.py](../tools/layer-faceplate.py) | | Adds those layers to a drawing. |
+| File | Does |
+|---|---|
+| [scripts/get-image.sh](../scripts/get-image.sh) | Downloads one image from the firmware's releases, checks it against the release's checksum and its emulator level, and puts it in place. The Dockerfile uses it for the built-in image. |
+| [scripts/emu-levels](../scripts/emu-levels) | The range of emulator levels this emulator boots. Raise the top when the bridge learns what a new level added. |
+| [scripts/apply.sh](../scripts/apply.sh) | Stands in for the phone's `t48-apply`, run by the shell and `t48-web` when settings change. Here there is nothing to restart, so it only logs. |
+| [bridge/](../bridge) | HTTP and WebSocket server, process supervisor and image downloads. It starts each program as the protocol says. |
+| [web/](../web) | The page: [app.js](../web/app.js), and [audio-worklet.js](../web/audio-worklet.js) (jitter buffer, resampling, microphone at 16 kHz). |
+| [web/models/](../web/models) | One drawing for each model, with named layers for the screen, keys, lamps and handset. [Its README](../web/models/README.md) says how to redraw one. |
+| [tools/layer-faceplate.py](../tools/layer-faceplate.py) | Adds those layers to a drawing. |
 
 Screen parts are sent raw from the shell, deflated by the bridge, and inflated by the browser (`DecompressionStream`). Sound is plain PCM. With the Demo app running full-screen animation, sound and lamps, the container uses about 30% of one core.
 
@@ -37,15 +34,14 @@ Screen parts are sent raw from the shell, deflated by the bridge, and inflated b
 
 ## Developing
 
-`web/`, `native/`, `scripts/` and `bridge/` are mounted into the container:
+`web/`, `scripts/` and `bridge/` are mounted into the container:
 
 - **Page changes** (`web/`) show on reload.
-- **Backend changes** (`native/`) take effect when you Rebuild an image.
 - **Bridge changes** (`bridge/`) take effect after `docker compose restart`.
 
-Changes to the firmware itself: Rebuild the working-copy image from the page.
+Changes to the firmware itself: in the firmware checkout, `emu/build.sh ../yealink-t4x-emu/state/images/NAME`, then boot NAME (or **Reboot** if it is running). A change the emulator needs to see, such as a new key or a new field of the phone's state, goes in the firmware's `be_web.c`; if it changes the protocol, with a new emulator level there and here in `scripts/emu-levels`.
 
-The test: with the emulator running, `EMU_CONTAINER=yealink-t4x-emu-emu-1 node tests/e2e.mjs` ([tests/e2e.mjs](../tests/e2e.mjs)).
+The test: with the emulator running, `EMU_CONTAINER=yealink-t4x-emu-emu-1 node tests/e2e.mjs` ([tests/e2e.mjs](../tests/e2e.mjs)). To try a firmware image before its release is published, serve it as a release from a folder (`TAG/t48s-emu-linux-ARCH.tar.gz` and its `.sha256`) and point `T48_FW_DOWNLOAD` at it, as a build argument for the built-in image or in the container's environment for **Get**.
 
 ## Not done yet
 
@@ -53,4 +49,4 @@ The test: with the emulator running, `EMU_CONTAINER=yealink-t4x-emu-emu-1 node t
 - **Calls in from outside** need the SIP and RTP ports reachable; only outgoing calls, and incoming ones through the registration, work from behind Docker's NAT.
 - **HTTPS for the web setup page.** Port 443 isn't published, and the page's redirect to HTTPS would go to port 443 on this machine rather than a published port. Plain HTTP works.
 - **SSH** (Settings, Access, SSH): `dropbear` and `t48-access` aren't in the container.
-- **Sharing beyond localhost.** The port is bound to 127.0.0.1. Serving it to others needs HTTPS for the microphone, and some thought about who may build and boot images.
+- **Sharing beyond localhost.** The port is bound to 127.0.0.1. Serving it to others needs HTTPS for the microphone, and some thought about who may download and boot images.

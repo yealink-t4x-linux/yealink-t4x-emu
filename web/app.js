@@ -16,7 +16,6 @@ let state = {};
 let status = { status: 'stopped', model: 't48s' };
 let images = [], current = null;
 let profiles = [], currentProfile = null, editing = null;
-let hasCheckout = true;   // a firmware checkout is mounted: the bridge says in 'refs'
 
 // the T48S: a touchscreen, no line or soft keys. The T46S: no touch, five line keys
 // each side of the screen and four soft keys under it.
@@ -31,7 +30,7 @@ function send(o) { if (sock && sock.readyState === 1) sock.send(JSON.stringify(o
 function connect() {
   sock = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
   sock.binaryType = 'arraybuffer';
-  sock.onopen = () => { send({ t: 'refs' }); if (sound.on) send({ t: 'audio', on: true }); };
+  sock.onopen = () => { send({ t: 'releases' }); if (sound.on) send({ t: 'audio', on: true }); };
   sock.onclose = () => {
     setStatusPill('disconnected', 'stopped');
     showMsg('Lost the emulator. Reconnecting…');
@@ -57,7 +56,7 @@ function onJSON(m) {
     case 'status': status = m; showStatus(); break;
     case 'images': images = m.images; current = m.current; showImages(); showProfiles(); break;
     case 'profiles': profiles = m.profiles; currentProfile = m.current; showProfiles(); showImages(); break;
-    case 'refs': hasCheckout = !!m.local; showRefs(m.refs); showImages(); break;
+    case 'releases': showReleases(m.releases); break;
     case 'web': showWeb(m); break;
     case 'log': addLog(m.src, m.line); break;
     case 'logs': $('#log').textContent = ''; for (const l of m.lines) addLog(l.src, l.line); break;
@@ -277,7 +276,7 @@ function showStatus() {
   const s = status.status;
   const prof = profiles.find((p) => p.id === status.profile);
   const img = prof ? ` · ${prof.name}` : status.image ? ` · ${status.image}` : '';
-  const b = status.building ? ` · building ${status.building}` : '';
+  const b = status.getting ? ` · getting ${status.getting}` : '';
   setStatusPill(s + img + b, s === 'running' ? 'running' : s === 'stopped' ? 'stopped' : '');
   if (status.model) loadFaceplate(status.model);
   if (s === 'stopped') {
@@ -286,9 +285,9 @@ function showStatus() {
     showMsg(status.detail ? `Powered off: ${status.detail}` : 'Powered off. Pick a profile and Boot.');
   }
   else if (s !== 'running') showMsg('Booting…');
-  else if (status.building && !current) showMsg('Building the first image. The log has the progress.');
-  $('#build-btn').disabled = !!status.building;
-  $('#build-btn').textContent = status.building ? `Building ${status.building}…` : 'Build';
+  else if (status.getting && !current) showMsg('Getting the first image. The log has the progress.');
+  $('#get-btn').disabled = !!status.getting;
+  $('#get-btn').textContent = status.getting ? `Getting ${status.getting}…` : 'Get';
   if (s !== 'running') { state = {}; showState(); }
   showProfiles();
 }
@@ -325,20 +324,20 @@ function showProfiles() {
   const running = status.status !== 'stopped';
   for (const p of profiles) {
     const on = p.id === currentProfile && running;
-    const missing = !images.some((i) => i.name === p.image);
+    const img = images.find((i) => i.name === p.image);
     const b = [['Boot', '', '', () => send({ t: 'boot', profile: p.id })],
       ['Edit', 'quiet', 'Rename it, change its image, duplicate, export, reset or delete it', () => editProfile(p)]];
-    ul.append(listRow(on ? 'current' : '', p.name + (on ? ' · running' : ''), `${modelName(p.model)} · ${p.image}${missing ? ' (not built)' : ''}`, b));
+    ul.append(listRow(on ? 'current' : '', p.name + (on ? ' · running' : ''), `${modelName(p.model)} · ${p.image}${!img ? ' (not here)' : !img.ok ? ' (does not boot here)' : ''}`, b));
   }
   // the image pickers
   const isel = $('#profile-image');
   const was = isel.value;
   isel.innerHTML = '';
-  for (const i of images) isel.add(new Option(`${i.name}  (${i.desc})`, i.name));
+  for (const i of images) { const o = new Option(`${i.name}  (${i.ok ? i.desc : i.why})`, i.name); o.disabled = !i.ok; isel.add(o); }
   isel.value = editing ? editing.image : (was || current || (images[0] && images[0].name) || '');
   const cp = profiles.find((p) => p.id === currentProfile);
-  $('#build-boot-text').textContent = cp ? `Boot it on ${cp.name} when built` : 'Boot it when built';
-  $('#build-boot').disabled = !cp;
+  $('#get-boot-text').textContent = cp ? `Boot it on ${cp.name} when downloaded` : 'Boot it when downloaded';
+  $('#get-boot').disabled = !cp;
 }
 
 function editProfile(p) {
@@ -435,40 +434,33 @@ function showImages() {
   if (!images.length) ul.innerHTML = '<li class="empty">No images yet.</li>';
   for (const i of images) {
     const users = profiles.filter((p) => p.image === i.name).map((p) => p.name);
-    const fromCopy = i.ref === 'working copy';
-    const b = fromCopy && !hasCheckout ? [] : [['Rebuild', 'quiet',
-      i.builtin ? 'Build it again from the same source, as an image of your own; a phone running it restarts' : 'Build it again from the same source; a phone running it restarts',
-      () => send({ t: 'build', name: i.name, ref: fromCopy ? '' : i.ref })]];
+    // a downloaded one can be got again (system-latest moves on); a local one is rebuilt in the
+    // firmware checkout, then rebooted here
+    const b = i.tag && !i.builtin ? [['Get again', 'quiet', `Download the firmware's ${i.tag} again; a phone running it restarts`,
+      () => send({ t: 'get', name: i.name, tag: i.tag })]]
+      : i.local && i.name === current ? [['Reboot', 'quiet', 'Boot it again, after emu/build.sh in the firmware checkout', () => send({ t: 'reboot' })]] : [];
     if (!i.builtin && !users.length && i.name !== current) b.push(['Delete', 'quiet', '', () => { if (confirm(`Delete the image ${i.name}?`)) send({ t: 'delete', name: i.name }); }]);
     ul.append(listRow(i.name === current ? 'current' : '', i.name + (i.name === current ? ' · booted' : ''),
-      `${i.desc}${i.builtin ? ' · built in' : ''} · ${bytes(i.size || 0)} · built ${new Date(i.built).toLocaleString()}${users.length ? ' · used by ' + users.join(', ') : ' · unused'}`, b));
+      `${i.ok ? i.desc : 'does not boot here: ' + i.why}${i.builtin ? ' · built in' : ''} · ${bytes(i.size || 0)} · built ${new Date(i.built).toLocaleString()}${users.length ? ' · used by ' + users.join(', ') : ' · unused'}`, b));
   }
 }
 
-// what can be built: the working copy (with a checkout), then GitHub's releases and branches,
-// then the checkout's own refs
-function showRefs(refs) {
-  const sel = $('#build-ref');
+// what can be got: the firmware's releases with an emulator image for this machine
+function showReleases(list) {
+  const sel = $('#get-tag');
   const was = sel.value;
   sel.innerHTML = '';
-  if (hasCheckout) sel.add(new Option('Working copy (uncommitted changes included)', ''));
-  const groups = new Map();
-  for (const r of refs) {
-    if (!groups.has(r.group)) { const g = document.createElement('optgroup'); g.label = r.group; groups.set(r.group, g); sel.append(g); }
-    groups.get(r.group).append(new Option(`${r.label}${r.date ? '  ' + r.date : ''}`, r.name));
-  }
+  if (!list.length) sel.add(new Option('No firmware release has an emulator image yet', ''));
+  for (const r of list) sel.add(new Option(`${r.label}${r.date ? '  ' + r.date : ''}`, r.tag));
   if ([...sel.options].some((o) => o.value === was)) sel.value = was;
-  if (!$('#build-name').value) suggestName();
-}
-function suggestName() {
-  const v = $('#build-ref').value;
-  $('#build-name').value = v ? v.replace(/^github:/, '').replace(/^origin\//, '').replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 40) : 'working-copy';
+  $('#get-name').value = sel.value;
 }
 
-$('#build-ref').addEventListener('change', suggestName);
-$('#build-form').addEventListener('submit', (e) => {
+$('#get-tag').addEventListener('change', () => { $('#get-name').value = $('#get-tag').value; });
+$('#get-form').addEventListener('submit', (e) => {
   e.preventDefault();
-  send({ t: 'build', name: $('#build-name').value.trim(), ref: $('#build-ref').value, boot: $('#build-boot').checked ? currentProfile : null });
+  if (!$('#get-tag').value) return;
+  send({ t: 'get', tag: $('#get-tag').value, name: $('#get-name').value.trim(), boot: $('#get-boot').checked ? currentProfile : null });
   openLog();
 });
 $('#boot-btn').onclick = () => { const id = $('#profile-select').value; if (id) send({ t: 'boot', profile: id }); };
