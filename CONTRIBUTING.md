@@ -18,10 +18,11 @@ Pull requests are welcome, small or large, written by hand or with an AI tool. T
 
 ## What a pull request needs
 
-1. **It runs.** `docker compose up --build`, then boot the T48S and the T46S from the page and use the part you changed. Say what you tried.
-2. **Images still build.** If you change `native/` or `scripts/`, rebuild an image from the page (or `docker compose exec emu scripts/build-image.sh NAME`) and boot it.
-3. **Pictures for anything on the page**, before and after, for both models if the change touches the faceplate or the layout.
-4. **Docs updated** in the same pull request: [README.md](README.md), and [web/models/README.md](web/models/README.md) for the faceplates.
+1. **The test passes.** With the emulator running (`docker compose up --build`): `EMU_CONTAINER=yealink-t48s-emu-emu-1 node tests/e2e.mjs`. It boots both models, drives keys, touch, the handset and the API, makes a SIP call, and saves each screen in `tests/out/`. CI runs it on every pull request. New behaviour gets a check there.
+2. **It runs.** Boot the T48S and the T46S from the page and use the part you changed. Say what you tried.
+3. **Images still build.** If you change `native/` or `scripts/`, rebuild an image from the page (or `docker compose exec emu scripts/build-image.sh NAME`) and boot it.
+4. **Pictures for anything on the page**, before and after, for both models if the change touches the faceplate or the layout.
+5. **Docs updated** in the same pull request: [README.md](README.md), and [web/models/README.md](web/models/README.md) for the faceplates, [docs/api.md](docs/api.md) for the API and the WebSocket. **Screenshot** in the page's header saves the pictures.
 
 ## Faceplates
 
