@@ -425,7 +425,25 @@ function onBinary(c, b) {
 // ---------------------------------------------------------------- HTTP
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 
+// Only this machine's own page may use the bridge. Browsers let any web page open a WebSocket to
+// localhost, so a site in another tab could otherwise press keys, boot profiles or start builds.
+// The Host must be a name for this machine (T48_EMU_HOSTS adds others, comma-separated), which
+// also stops DNS rebinding; a browser's Origin must be that same host. Clients that are not
+// browsers send no Origin, and no web page can make them connect.
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]',
+  ...(process.env.T48_EMU_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)]);
+function hostOK(req) {
+  const host = String(req.headers.host || '').toLowerCase();
+  return LOCAL_HOSTS.has(host.replace(/:\d+$/, ''));
+}
+function originOK(req) {
+  const origin = req.headers.origin;
+  if (origin === undefined) return true;
+  try { return new URL(origin).host === String(req.headers.host || '').toLowerCase(); } catch { return false; }
+}
+
 const server = http.createServer((req, res) => {
+  if (!hostOK(req)) { res.writeHead(403, { 'Content-Type': 'text/plain' }); res.end('This emulator only answers to localhost (see T48_EMU_HOSTS).\n'); return; }
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (p === '/') p = '/index.html';
   const file = path.join(WEB, path.normalize(p));
@@ -439,6 +457,11 @@ const server = http.createServer((req, res) => {
 
 server.on('upgrade', (req, socket) => {
   if (new URL(req.url, 'http://x').pathname !== '/ws') { socket.destroy(); return; }
+  if (!hostOK(req) || !originOK(req)) {
+    log('emu', `refused a connection from ${String(req.headers.origin || 'no origin').slice(0, 80)} to ${String(req.headers.host || 'no host').slice(0, 80)}`);
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    return;
+  }
   const c = ws.accept(req, socket);
   if (!c) return;
   clients.add(c);

@@ -16,6 +16,7 @@ services:
       - "127.0.0.1:${T48_EMU_WEB_PORT:-8049}:80"
     environment:
       - T48_EMU_WEB_PORT=${T48_EMU_WEB_PORT:-8049}
+      - T48_EMU_HOSTS=${T48_EMU_HOSTS:-}
     volumes:
       - ${T48_FW:-../yealink-t48s}:/src/yealink-t48s:ro
       - ${T48_APPS:-../yealink-t48s-apps}:/src/yealink-t48s-apps:ro
