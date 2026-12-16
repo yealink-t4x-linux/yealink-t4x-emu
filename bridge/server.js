@@ -11,6 +11,7 @@
 //                           [2][16 kHz mono s16le]                                  loudspeaker
 //   binary to the bridge:   [3][16 kHz mono s16le]                                  microphone
 //   text both ways: JSON, {"t": ...}; see onText() and the page's app.js.
+// Scripts can use the same socket, or the HTTP API under /api/ (docs/api.md).
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -19,6 +20,7 @@ const net = require('net');
 const zlib = require('zlib');
 const { spawn, execFile } = require('child_process');
 const ws = require('./ws');
+const { screenPNG } = require('./png');
 
 const PORT = +(process.env.PORT || 8048);
 const HOME = process.env.T48_EMU_HOME || path.resolve(__dirname, '..');
@@ -470,10 +472,18 @@ function toShell(type, payload = Buffer.alloc(0)) {
   screenSock.write(Buffer.concat([h, payload]));
 }
 
+// the bridge's own copy of the screen, for the API's screenshot
+let fb = null;
+
 function fromShell(type, p) {
-  if (type === 'S') { hello = JSON.parse(p.toString()); broadcast({ t: 'hello', ...hello }); }
-  else if (type === 'J') { phoneState = JSON.parse(p.toString()); broadcast({ t: 'state', state: phoneState }); }
+  if (type === 'S') { hello = JSON.parse(p.toString()); fb = Buffer.alloc(hello.w * hello.h * 4); broadcast({ t: 'hello', ...hello }); }
+  else if (type === 'J') { phoneState = JSON.parse(p.toString()); broadcast({ t: 'state', state: phoneState }); stateChanged(); }
   else if (type === 'F') {
+    if (fb && hello) {
+      const x = p.readUInt16LE(0), y = p.readUInt16LE(2), w = p.readUInt16LE(4), h = p.readUInt16LE(6);
+      if (x + w <= hello.w && y + h <= hello.h && p.length >= 8 + w * h * 4)
+        for (let r = 0; r < h; r++) p.copy(fb, ((y + r) * hello.w + x) * 4, 8 + r * w * 4, 8 + (r + 1) * w * 4);
+    }
     if (!clients.size) return;
     // synchronous, so parts reach the page in the order they were drawn
     const m = Buffer.concat([Buffer.from([1]), p.subarray(0, 8), zlib.deflateRawSync(p.subarray(8), { level: 1 })]);
@@ -586,6 +596,115 @@ function onBinary(c, b) {
   if (b[0] === 3 && audioSock && audioSock.writableLength < 16000) audioSock.write(b.subarray(1));
 }
 
+// ---------------------------------------------------------------- the HTTP API (docs/api.md)
+// For scripts, tests and agents: the phone's state, keys, touch, the handset, boot and power,
+// and the screen as a PNG. The same Host check as everything else; a POST must be JSON and,
+// from a browser, from this page, so another site cannot send one.
+const stateWaiters = new Set();
+function stateChanged() { for (const w of [...stateWaiters]) if (w.test()) { stateWaiters.delete(w); w.done(true); } }
+function waitState(test, ms) {
+  if (test()) return Promise.resolve(true);
+  return new Promise((done) => {
+    const w = { test, done };
+    stateWaiters.add(w);
+    setTimeout(() => { if (stateWaiters.delete(w)) done(false); }, ms);
+  });
+}
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const KEY_RE = /^[a-z0-9]{1,15}$/;
+
+function apiStatus() {
+  return {
+    status: sup.status, detail: sup.detail, profile: sup.profile, image: sup.image, model: sup.model,
+    building: sup.building && sup.building.name,
+    screen: hello ? { w: hello.w, h: hello.h, touch: !!hello.touch } : null,
+    state: phoneState,
+  };
+}
+
+function readJSON(req) {
+  return new Promise((res, rej) => {
+    let b = '';
+    req.on('data', (d) => { b += d; if (b.length > 65536) { rej(new Error('too big')); req.destroy(); } });
+    req.on('end', () => { try { res(b ? JSON.parse(b) : {}); } catch { rej(new Error('not JSON')); } });
+  });
+}
+
+async function api(req, res, p) {
+  const send = (code, o) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o) + '\n'); };
+  const bad = (text) => send(400, { error: text });
+  if (req.method === 'POST') {
+    if (!originOK(req)) return send(403, { error: 'not from this page' });
+    if (!/^application\/json\b/.test(req.headers['content-type'] || '')) return send(415, { error: 'send JSON (Content-Type: application/json)' });
+  }
+  let m = {};
+  if (req.method === 'POST') { try { m = await readJSON(req); } catch (e) { return bad(e.message); } }
+  const q = new URL(req.url, 'http://x').searchParams;
+  const running = () => sup.status === 'running' && hello;
+  const route = `${req.method} ${p}`;
+  switch (route) {
+    case 'GET /api/status': return send(200, apiStatus());
+    case 'GET /api/profiles': return send(200, { profiles, current: sup.profile });
+    case 'GET /api/images': return send(200, { images: listImages(), current: sup.image });
+    case 'GET /api/log': return send(200, { lines: logLines.slice(-Math.min(400, Math.max(1, +q.get('n') || 100))) });
+    case 'GET /api/screenshot.png': {
+      if (!running() || !fb) return send(409, { error: 'the phone is off' });
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+      return res.end(screenPNG(fb, hello.w, hello.h));
+    }
+    case 'GET /api/wait': {
+      // until every query parameter but timeout equals the phone's state: ?screen=launcher&timeout=5000
+      const want = [...q].filter(([k]) => k !== 'timeout');
+      const ok = await waitState(() => want.every(([k, v]) => String(phoneState[k]) === v), Math.min(60000, +q.get('timeout') || 10000));
+      return send(ok ? 200 : 408, { matched: ok, state: phoneState });
+    }
+    case 'POST /api/key': {
+      const name = String(m.name || '');
+      if (!KEY_RE.test(name)) return bad('name: a key, as the firmware names it (0-9, star, hash, up, ok, x, speaker, soft1...)');
+      if (!running()) return send(409, { error: 'the phone is off' });
+      const action = m.action || 'press';
+      const key = (down) => toShell('K', Buffer.concat([Buffer.from([down ? 1 : 0]), Buffer.from(name)]));
+      if (action === 'down') key(true);
+      else if (action === 'up') key(false);
+      else if (action === 'press') { key(true); await pause(Math.min(10000, Math.max(20, +m.ms || 100))); key(false); }
+      else return bad('action: press, down or up');
+      return send(200, { ok: true });
+    }
+    case 'POST /api/touch': {
+      if (!running()) return send(409, { error: 'the phone is off' });
+      if (!hello.touch) return send(409, { error: 'this model has no touchscreen' });
+      const x = Math.round(+m.x), y = Math.round(+m.y);
+      if (!(x >= 0 && y >= 0 && x < hello.w && y < hello.h)) return bad(`x, y: a point on the ${hello.w}x${hello.h} screen`);
+      const t = (st, tx, ty) => { const b = Buffer.alloc(5); b[0] = st; b.writeUInt16LE(tx, 1); b.writeUInt16LE(ty, 3); toShell('T', b); };
+      const action = m.action || 'tap';
+      if (action === 'down') t(1, x, y);
+      else if (action === 'move') t(2, x, y);
+      else if (action === 'up') t(0, x, y);
+      else if (action === 'tap') { t(1, x, y); await pause(Math.min(10000, Math.max(20, +m.ms || 80))); t(0, x, y); }
+      else return bad('action: tap, down, move or up');
+      return send(200, { ok: true });
+    }
+    case 'POST /api/hook': {
+      if (!running()) return send(409, { error: 'the phone is off' });
+      toShell('H', Buffer.from([m.off ? 1 : 0]));
+      return send(200, { ok: true });
+    }
+    case 'POST /api/boot': {
+      const id = String(m.profile || sup.profile || '');
+      if (!profiles.some((x) => x.id === id)) return bad('profile: one of GET /api/profiles');
+      await boot(id);
+      const ok = await waitState(() => sup.status === 'running' && hello && phoneState.screen, Math.min(60000, +m.timeout || 30000));
+      return send(ok ? 200 : 504, apiStatus());
+    }
+    case 'POST /api/power-off': {
+      await stopPhone();
+      status('stopped', 'powered off through the API');
+      return send(200, apiStatus());
+    }
+  }
+  return send(404, { error: `no ${route}: see docs/api.md` });
+}
+
 // ---------------------------------------------------------------- HTTP
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 
@@ -616,6 +735,7 @@ const server = http.createServer((req, res) => {
     if (!req.headers.origin || !originOK(req)) { res.writeHead(403); res.end(); return; }
     return importProfile(req, res);
   }
+  if (p.startsWith('/api/')) return api(req, res, p).catch((e) => { try { res.writeHead(500); res.end(String(e.message)); } catch { /* sent */ } });
   if (p === '/') p = '/index.html';
   const file = path.join(WEB, path.normalize(p));
   if (!file.startsWith(WEB + path.sep)) { res.writeHead(403); res.end(); return; }

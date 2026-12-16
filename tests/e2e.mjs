@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // End-to-end test of a running emulator, through the bridge as the page uses it: boots each
 // model, checks the screen, keys, touch, the handset and sound, the profile tools and the
-// bridge's refusal of other web pages. Saves each model's screen as a PNG.
+// bridge's refusal of other web pages, and the HTTP API. Saves each model's screen as a PNG.
 //
 //   node tests/e2e.mjs [http://localhost:8048]      (Node 22 or later; no packages)
 //
@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import png from '../bridge/png.js';
 
 const BASE = new URL(process.argv[2] || process.env.EMU_URL || 'http://localhost:8048');
 const OUT = process.env.OUT || path.join(path.dirname(new URL(import.meta.url).pathname), 'out');
@@ -82,27 +83,7 @@ async function connect() {
   sock.onclose = () => { console.log('     the bridge closed the connection'); };
 }
 
-// the screen as a PNG (the frames are 0x00RRGGBB, little-endian: B, G, R, 0)
-function savePNG(file) {
-  const { w, h, screen } = em;
-  const raw = Buffer.alloc((w * 3 + 1) * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const s = (y * w + x) * 4, d = y * (w * 3 + 1) + 1 + x * 3;
-    raw[d] = screen[s + 2]; raw[d + 1] = screen[s + 1]; raw[d + 2] = screen[s];
-  }
-  const crcT = new Int32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c; });
-  const crc = (b) => { let c = -1; for (const v of b) c = crcT[(c ^ v) & 0xff] ^ (c >>> 8); return (c ^ -1) >>> 0; };
-  const chunk = (type, data) => {
-    const td = Buffer.concat([Buffer.from(type), data]);
-    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
-    const c = Buffer.alloc(4); c.writeUInt32BE(crc(td));
-    return Buffer.concat([len, td, c]);
-  };
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
-  fs.writeFileSync(file, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
-}
+function savePNG(file) { fs.writeFileSync(file, png.screenPNG(em.screen, em.w, em.h)); }
 const litPixels = () => { let n = 0; for (let i = 0; i < em.screen.length; i += 4) if (em.screen[i] | em.screen[i + 1] | em.screen[i + 2]) n++; return n; };
 
 // a WebSocket upgrade as a browser would send it, with the Host and Origin given
@@ -181,6 +162,42 @@ async function profileTools() {
   ok('Delete removes them');
 }
 
+// the HTTP API (docs/api.md), on the T48S as it is left by bootModel
+async function httpApi() {
+  const call = async (method, p, body) => {
+    const r = await fetch(new URL(p, BASE), method === 'GET' ? {} : { method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
+    return { status: r.status, type: r.headers.get('content-type') || '', body: r.headers.get('content-type')?.startsWith('application/json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
+  };
+  const t48 = em.profiles.find((p) => p.model === 't48s');
+  let r = await call('POST', '/api/boot', { profile: t48.id });
+  check(r.status === 200 && r.body.model === 't48s' && r.body.screen.w === 800, 'API: boot answers when the phone is up', JSON.stringify(r.body).slice(0, 200));
+  r = await call('GET', '/api/status');
+  check(r.status === 200 && r.body.status === 'running' && r.body.state.screen, 'API: status has the phone\'s state');
+  r = await call('GET', '/api/screenshot.png');
+  check(r.status === 200 && r.type === 'image/png' && r.body.readUInt32BE(16) === 800 && r.body.readUInt32BE(20) === 480, 'API: screenshot is an 800x480 PNG');
+  fs.writeFileSync(path.join(OUT, 'api-screenshot.png'), r.body);
+  r = await call('POST', '/api/touch', { x: 115, y: 428 });
+  check(r.status === 200, 'API: touch');
+  r = await call('GET', '/api/wait?screen=launcher&timeout=5000');
+  check(r.status === 200 && r.body.matched, 'API: wait sees the launcher', JSON.stringify(r.body.state));
+  r = await call('POST', '/api/key', { name: 'x' });
+  check(r.status === 200, 'API: key press');
+  r = await call('GET', '/api/wait?screen=idle&timeout=5000');
+  check(r.body.matched, 'API: X back to idle');
+  r = await call('POST', '/api/hook', { off: true });
+  r = await call('GET', '/api/wait?phone=dial&timeout=5000');
+  check(r.body.matched, 'API: handset lifted dials');
+  await call('POST', '/api/hook', { off: false });
+  r = await call('GET', '/api/wait?phone=idle&timeout=5000');
+  check(r.body.matched, 'API: handset replaced');
+  r = await call('POST', '/api/key', { name: '../etc' });
+  check(r.status === 400, 'API: a bad key name is refused');
+  r = await fetch(new URL('/api/key', BASE), { method: 'POST', body: '{"name":"x"}', headers: { 'Content-Type': 'text/plain' } });
+  check(r.status === 415, 'API: a POST that is not JSON is refused (a form on another site cannot send JSON)');
+  r = await fetch(new URL('/api/key', BASE), { method: 'POST', body: '{"name":"x"}', headers: { 'Content-Type': 'application/json', Origin: 'https://example.com' } });
+  check(r.status === 403, 'API: another site\'s page is refused');
+}
+
 async function security() {
   const host = BASE.host;
   check((await upgrade(host, BASE.origin)).includes(' 101 '), 'the page\'s own origin may connect');
@@ -201,6 +218,7 @@ try {
   ok(`running ${em.status.image}`);
   await security();
   for (const model of ['t48s', 't46s']) await bootModel(model);
+  await httpApi();
   await profileTools();
 } catch (e) {
   if (!failures) { failures++; console.log(`FAIL ${e.message}`); }
