@@ -34,7 +34,7 @@ Open **http://localhost:8048/**. The first start builds an image from the firmwa
 
 **Where things are kept:** `state/` in this folder (git ignores it). It holds the built images and each phone's data, and lasts through restarts, rebuilds and `docker compose down`. Each profile's data is `state/data/PROFILE`; the list of profiles is `state/profiles.json`. To start a phone afresh, make a new profile, or Power off and delete its folder. `T48_EMU_STATE=/some/folder` keeps them elsewhere.
 
-Other checkouts, or other ports: `T48_FW=/path/to/yealink-t48s T48_APPS=/path/to/apps T48_EMU_PORT=9000 T48_EMU_WEB_PORT=9001 docker compose up`.
+Other checkouts, ports or folders: copy [.env.example](.env.example) to `.env` and change it (git ignores `.env`), or set the same names on the command line: `T48_FW=/path/to/yealink-t48s T48_APPS=/path/to/apps T48_EMU_PORT=9000 T48_EMU_WEB_PORT=9001 docker compose up`.
 
 **Only this machine's page can drive it.** The bridge refuses WebSocket connections from other web pages (any site can otherwise reach `localhost` from a browser tab) and requests that don't name this machine as their host. To reach it under another name, list it: `T48_EMU_HOSTS=myhost.local`.
 

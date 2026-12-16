@@ -1,1 +1,3 @@
 state/
+# local settings for docker compose: .env.example is the template
+.env
