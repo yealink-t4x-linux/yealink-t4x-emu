@@ -1,4 +1,4 @@
-# yealink-t48s-emu
+# yealink-t4x-emu
 
 A browser emulator for the [open firmware for the Yealink T48S and T46S](https://github.com/M0LTE/yealink-t48s). It runs the firmware's real shell, apps and audio service, with the screen, keys, lamps, handset and sound in a web page. You can boot any firmware release or branch, and make SIP calls.
 
@@ -10,7 +10,7 @@ With Docker, from the published container (the newest firmware is built in):
 
 ```
 docker run --init --tmpfs /run/t48-emu -p 127.0.0.1:8048:8048 -p 127.0.0.1:8049:80 \
-    -v "$PWD/state:/var/lib/t48-emu" ghcr.io/OWNER/yealink-t48s-emu:stable
+    -v "$PWD/state:/var/lib/t48-emu" ghcr.io/yealink-t4x-linux/yealink-t4x-emu:stable
 ```
 
 Or from source, with the [firmware](https://github.com/M0LTE/yealink-t48s) and [apps](https://github.com/M0LTE/yealink-t48s-apps) checked out beside this folder, so the emulator can build your working copy:

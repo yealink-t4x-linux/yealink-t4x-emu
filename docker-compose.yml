@@ -4,6 +4,8 @@
 # T48_FW and T48_APPS point at the firmware and apps checkouts (default: beside
 # this folder). They are mounted read-only. Images and each phone's data live in
 # T48_EMU_STATE (default: ./state).
+name: yealink-t4x-emu
+
 services:
   emu:
     build: .

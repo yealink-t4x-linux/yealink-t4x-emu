@@ -12,10 +12,10 @@ Everything the page does. The [README](../README.md) has the quick start.
 yealink/
   yealink-t48s/          firmware (read-only to the emulator)
   yealink-t48s-apps/     apps (read-only to the emulator)
-  yealink-t48s-emu/      this
+  yealink-t4x-emu/       this
 ```
 
-`docker compose up --build` in `yealink-t48s-emu`. The first start builds an image from the firmware's working copy, which takes about a minute, then boots it. Needs Docker (Docker Desktop on macOS or Windows).
+`docker compose up --build` in `yealink-t4x-emu`. The first start builds an image from the firmware's working copy, which takes about a minute, then boots it. Needs Docker (Docker Desktop on macOS or Windows).
 
 ## The page
 

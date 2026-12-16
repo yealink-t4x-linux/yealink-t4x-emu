@@ -45,7 +45,7 @@ Screen parts are sent raw from the shell, deflated by the bridge, and inflated b
 
 Changes to the firmware itself: Rebuild the working-copy image from the page.
 
-The test: with the emulator running, `EMU_CONTAINER=yealink-t48s-emu-emu-1 node tests/e2e.mjs` ([tests/e2e.mjs](../tests/e2e.mjs)).
+The test: with the emulator running, `EMU_CONTAINER=yealink-t4x-emu-emu-1 node tests/e2e.mjs` ([tests/e2e.mjs](../tests/e2e.mjs)).
 
 ## Not done yet
 

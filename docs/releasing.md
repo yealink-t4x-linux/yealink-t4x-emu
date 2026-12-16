@@ -11,7 +11,7 @@ Every image is for linux/amd64 and linux/arm64 (each built on a GitHub runner of
 
 ```
 docker run --init --tmpfs /run/t48-emu -p 127.0.0.1:8048:8048 -p 127.0.0.1:8049:80 \
-    -v "$PWD/state:/var/lib/t48-emu" ghcr.io/OWNER/REPO:stable
+    -v "$PWD/state:/var/lib/t48-emu" ghcr.io/yealink-t4x-linux/yealink-t4x-emu:stable
 ```
 
 ## Every run

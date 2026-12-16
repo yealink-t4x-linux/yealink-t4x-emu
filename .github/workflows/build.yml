@@ -5,7 +5,7 @@
 # tests/e2e.mjs against it; its pictures and logs are the run's artifacts. Then, as the
 # firmware's channels do:
 #   main (a push, a run started by hand, or the daily run that picks up new firmware):
-#       publishes ghcr.io/OWNER/REPO:testing and :sha-COMMIT
+#       publishes ghcr.io/yealink-t4x-linux/yealink-t4x-emu:testing and :sha-COMMIT
 #   a v* tag: publishes :vX.Y.Z, :X.Y.Z, :X.Y, :stable and :latest, and makes the GitHub release
 # Pull requests and runs on other branches publish nothing. Images are for linux/amd64 and
 # linux/arm64, each built on a runner of its own kind (the firmware and baresip compile at
