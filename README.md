@@ -38,6 +38,17 @@ Other checkouts, ports or folders: copy [.env.example](.env.example) to `.env` a
 
 **Only this machine's page can drive it.** The bridge refuses WebSocket connections from other web pages (any site can otherwise reach `localhost` from a browser tab) and requests that don't name this machine as their host. To reach it under another name, list it: `T48_EMU_HOSTS=myhost.local`.
 
+### Without the checkouts: the published container
+
+The container on ghcr.io has the firmware's newest build compiled in, and builds others from GitHub:
+
+```
+docker run --init --tmpfs /run/t48-emu -p 127.0.0.1:8048:8048 -p 127.0.0.1:8049:80 \
+    -v "$PWD/state:/var/lib/t48-emu" ghcr.io/OWNER/yealink-t48s-emu:stable
+```
+
+`:testing` follows `main`. Tags, releases and CI: [docs/releasing.md](docs/releasing.md).
+
 ## The phone's own web setup page
 
 The firmware's web setup page (`t48-web`, [docs/web.md](../yealink-t48s/docs/web.md)) runs in the emulator as it does on the phone:
