@@ -22,7 +22,7 @@ Pull requests are welcome, small or large, written by hand or with an AI tool. T
 2. **It runs.** Boot the T48S and the T46S from the page and use the part you changed. Say what you tried.
 3. **Images still build.** If you change `native/` or `scripts/`, rebuild an image from the page (or `docker compose exec emu scripts/build-image.sh NAME`) and boot it.
 4. **Pictures for anything on the page**, before and after, for both models if the change touches the faceplate or the layout.
-5. **Docs updated** in the same pull request: [docs/using.md](docs/using.md) for what people see, [docs/development.md](docs/development.md) for how it works, and [web/models/README.md](web/models/README.md) for the faceplates, [docs/api.md](docs/api.md) for the API and the WebSocket. **Screenshot** in the page's header saves the pictures.
+5. **Docs updated** in the same pull request: [docs/usage.md](docs/usage.md) for what people see, [docs/development.md](docs/development.md) for how it works, and [web/models/README.md](web/models/README.md) for the faceplates, [docs/api.md](docs/api.md) for the API and the WebSocket. **Screenshot** in the page's header saves the pictures.
 
 ## Faceplates
 

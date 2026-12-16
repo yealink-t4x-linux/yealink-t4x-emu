@@ -23,7 +23,7 @@ Open **http://localhost:8048/** and click **Turn on sound**. Keyboard: digits, a
 
 ## More
 
-- [Using it](docs/using.md): profiles, images, calls, the phone's web setup page, settings
+- [Using it](docs/usage.md): profiles, images, calls, the phone's web setup page, settings
 - [The API](docs/api.md): drive it from a script or test, with screenshots
 - [Developing](docs/development.md): how it works, and what isn't done yet
 - [Releases and CI](docs/releasing.md)
