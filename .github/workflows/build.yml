@@ -9,16 +9,18 @@
 #   a v* tag: publishes :vX.Y.Z, :X.Y.Z, :X.Y, :stable and :latest, and makes the GitHub release
 # Pull requests and runs on other branches publish nothing. Images are for linux/amd64 and
 # linux/arm64, each built on a runner of its own kind (the firmware and baresip compile at
-# build time, far too slowly under emulation), then joined under each tag. Pushes that change
-# only docs do not build.
+# build time, far too slowly under emulation), then joined under each tag. A push or pull request
+# that changes only docs (Markdown, docs/, LICENSE, .env.example, .gitignore) does not build;
+# a tag always does, as GitHub does not filter tags by path.
 name: build
 
 on:
   push:
     branches: [main]
     tags: ['v*']
-    paths-ignore: ['**.md', 'LICENSE', '.env.example']
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE', '.env.example', '.gitignore']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE', '.env.example', '.gitignore']   # as push
   workflow_dispatch:
   schedule:
     - cron: '17 5 * * *'   # daily: the built-in image follows the firmware's system-latest
