@@ -2,6 +2,9 @@
 
 A browser emulator for the [open firmware for the Yealink T48S and T46S](https://github.com/M0LTE/yealink-t48s). It runs the firmware's real shell, apps and audio service, with the screen, keys, lamps, handset and sound in a web page. You can boot any firmware release or branch, and make SIP calls.
 
+> [!WARNING]
+> **For local development only.** The emulator has no login: anyone who can reach its port can drive the phone, build and boot images, and read or delete profiles. The commands below publish it on `127.0.0.1` only; keep it that way, and don't expose it to a network or the internet.
+
 <a href="docs/images/emulator.png"><img src="docs/images/emulator.png" alt="The emulator in a browser: a T48S at its idle screen, with the Phone and Profiles panel beside it" width="480"></a>
 
 ## Run it
