@@ -5,7 +5,7 @@ Pull requests are welcome, small or large, written by hand or with an AI tool. T
 ## Before you start
 
 - **Small fixes:** open a pull request.
-- **Anything bigger** (a new backend, a change to the bridge's messages, a new phone model, a change to how images or phone data are stored): open an issue first and say what you plan. [README.md](README.md#how-it-works) says how the parts fit.
+- **Anything bigger** (a new backend, a change to the bridge's messages, a new phone model, a change to how images or phone data are stored): open an issue first and say what you plan. [docs/development.md](docs/development.md#how-it-works) says how the parts fit.
 - One change per pull request. Name the issue it closes.
 - **The firmware is only read.** The emulator stands in for hardware by adding its own backends beside the firmware's (`native/`), never by changing the firmware's files. If the firmware needs a change to be emulated, send that change to the firmware.
 
@@ -22,7 +22,7 @@ Pull requests are welcome, small or large, written by hand or with an AI tool. T
 2. **It runs.** Boot the T48S and the T46S from the page and use the part you changed. Say what you tried.
 3. **Images still build.** If you change `native/` or `scripts/`, rebuild an image from the page (or `docker compose exec emu scripts/build-image.sh NAME`) and boot it.
 4. **Pictures for anything on the page**, before and after, for both models if the change touches the faceplate or the layout.
-5. **Docs updated** in the same pull request: [README.md](README.md), and [web/models/README.md](web/models/README.md) for the faceplates, [docs/api.md](docs/api.md) for the API and the WebSocket. **Screenshot** in the page's header saves the pictures.
+5. **Docs updated** in the same pull request: [docs/using.md](docs/using.md) for what people see, [docs/development.md](docs/development.md) for how it works, and [web/models/README.md](web/models/README.md) for the faceplates, [docs/api.md](docs/api.md) for the API and the WebSocket. **Screenshot** in the page's header saves the pictures.
 
 ## Faceplates
 

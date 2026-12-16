@@ -1,6 +1,6 @@
 # Notes
 
-Things decided, held or waiting on someone else. Not a plan; [README.md](README.md#not-done-yet) says what is missing.
+Things decided, held or waiting on someone else. Not a plan; [docs/development.md](docs/development.md#not-done-yet) says what is missing.
 
 ## Upstream
 
