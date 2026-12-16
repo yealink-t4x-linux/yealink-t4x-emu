@@ -23,7 +23,7 @@ docker compose up --build
 Open **http://localhost:8048/**. The first start builds an image from the firmware working copy, which takes about a minute, then boots it.
 
 - **Click Turn on sound.** Browsers play nothing until the page is clicked. Microphone then turns on your microphone. Browsers only allow it on `localhost` or HTTPS.
-- **Profiles:** the picker in the header boots a profile, which is one phone: a name, a model and the image it boots, with its own data. The first start makes one T48S and one T46S. The **Profiles** card makes, edits and deletes them.
+- **Profiles:** the picker in the header boots a profile, which is one phone: a name, a model and the image it boots, with its own data. The first start makes one T48S and one T46S. The **Profiles** card makes them; **Edit** renames one, changes its image, and has **Duplicate** (a new profile with a copy of its data), **Export** (a `.tar.gz` of its name, model, image and data), **Reset data** (start it as a new phone) and **Delete**. **Import…** makes a profile from an export; if its image isn't built here it boots the current one until you pick another.
   - T48S: 7-inch 800×480 touchscreen; no line or soft keys.
   - T46S: 4.3-inch 480×272 screen without touch; five line keys each side and four soft keys under it (`F1`–`F4`). The firmware doesn't use the line keys yet.
 - **The T48S's screen is a touchscreen.** Click and drag on it.

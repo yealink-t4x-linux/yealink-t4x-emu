@@ -321,10 +321,8 @@ function showProfiles() {
   for (const p of profiles) {
     const on = p.id === currentProfile && running;
     const missing = !images.some((i) => i.name === p.image);
-    const b = [['Boot', '', '', () => send({ t: 'boot', profile: p.id })], ['Edit', 'quiet', 'Rename it or change its image', () => editProfile(p)]];
-    if (!on) b.push(['Delete', 'quiet', 'Delete the profile and its data', () => {
-      if (confirm(`Delete ${p.name}, with its settings, history and installed apps?`)) send({ t: 'profile-delete', id: p.id });
-    }]);
+    const b = [['Boot', '', '', () => send({ t: 'boot', profile: p.id })],
+      ['Edit', 'quiet', 'Rename it, change its image, duplicate, export, reset or delete it', () => editProfile(p)]];
     ul.append(listRow(on ? 'current' : '', p.name + (on ? ' · running' : ''), `${modelName(p.model)} · ${p.image}${missing ? ' (not built)' : ''}`, b));
   }
   // the image pickers
@@ -349,6 +347,13 @@ function editProfile(p) {
   $('#profile-boot-label').hidden = true;
   $('#profile-save').textContent = 'Save';
   $('#profile-cancel').hidden = false;
+  $('#profile-import').hidden = true;
+  $('#profile-more').hidden = false;
+  const on = p.id === currentProfile && status.status !== 'stopped';
+  for (const id of ['#profile-reset', '#profile-delete']) {
+    $(id).disabled = on;
+    $(id).title = on ? 'Power it off first' : $(id).dataset.title || ($(id).dataset.title = $(id).title);
+  }
   $('#profile-name').focus();
 }
 
@@ -361,6 +366,8 @@ function newProfileForm() {
   $('#profile-boot-label').hidden = false;
   $('#profile-save').textContent = 'Create';
   $('#profile-cancel').hidden = true;
+  $('#profile-import').hidden = false;
+  $('#profile-more').hidden = true;
   showProfiles();
 }
 
@@ -372,6 +379,35 @@ $('#profile-form').addEventListener('submit', (e) => {
   newProfileForm();
 });
 $('#profile-cancel').onclick = newProfileForm;
+$('#profile-copy').onclick = () => { send({ t: 'profile-copy', id: editing.id }); newProfileForm(); };
+$('#profile-export').onclick = () => {
+  const a = document.createElement('a');
+  a.href = `profiles/${encodeURIComponent(editing.id)}/export`;
+  a.download = `${editing.id}.t48profile.tar.gz`;
+  a.click();
+};
+$('#profile-reset').onclick = () => {
+  if (!confirm(`Wipe ${editing.name}'s settings, history and installed apps? It starts as a new phone.`)) return;
+  send({ t: 'profile-reset', id: editing.id });
+  newProfileForm();
+};
+$('#profile-delete').onclick = () => {
+  if (!confirm(`Delete ${editing.name}, with its settings, history and installed apps?`)) return;
+  send({ t: 'profile-delete', id: editing.id });
+  newProfileForm();
+};
+$('#profile-import').onclick = () => $('#profile-import-file').click();
+$('#profile-import-file').onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  try {
+    const r = await fetch('profiles/import', { method: 'POST', body: f, headers: { 'Content-Type': 'application/gzip' } });
+    const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+    if (!r.ok) alert(`Could not import ${f.name}: ${j.error}`);
+    else if (j.note) alert(`Imported, but ${j.note}. Edit it to pick another image.`);
+  } catch (err) { alert(`Could not import ${f.name}: ${err.message}`); }
+};
 
 function showImages() {
   const ul = $('#images');

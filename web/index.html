@@ -85,6 +85,14 @@
         <div class="row">
           <button type="submit" id="profile-save">Create</button>
           <button type="button" class="quiet" id="profile-cancel" hidden>Cancel</button>
+          <button type="button" class="quiet" id="profile-import" title="Make a profile from an exported .tar.gz">Import…</button>
+          <input type="file" id="profile-import-file" accept=".gz,.tgz,application/gzip" hidden>
+        </div>
+        <div class="row" id="profile-more" hidden>
+          <button type="button" class="quiet" id="profile-copy" title="A new profile with a copy of this one's data">Duplicate</button>
+          <button type="button" class="quiet" id="profile-export" title="Download it as a .tar.gz: name, model, image and data">Export</button>
+          <button type="button" class="quiet" id="profile-reset" title="Wipe its settings, history and installed apps; keep the profile">Reset data</button>
+          <button type="button" class="quiet danger" id="profile-delete" title="Delete the profile and its data">Delete</button>
         </div>
       </form>
     </div>

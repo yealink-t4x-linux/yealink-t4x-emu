@@ -155,6 +155,77 @@ function saveProfile(c, m) {
   }
 }
 
+// a copy of a profile, data and all, to try something on without touching the original
+function duplicateProfile(c, id) {
+  const src = profiles.find((q) => q.id === id);
+  if (!src) return;
+  const name = `${src.name} copy`.slice(0, 40);
+  const p = { id: profileId(name), name, model: src.model, image: src.image };
+  const from = path.join(DATA, src.id);
+  if (fs.existsSync(from)) fs.cpSync(from, path.join(DATA, p.id), { recursive: true, verbatimSymlinks: true });
+  profiles.push(p);
+  saveProfiles();
+  log('emu', `profile ${src.name} copied to ${p.name}`);
+}
+
+// the profile stays; its data goes, so it starts as a new phone
+function resetProfile(c, id) {
+  const p = profiles.find((q) => q.id === id);
+  if (!p) return;
+  if (sup.profile === id && sup.procs.length) return c.json({ t: 'error', text: `${p.name} is running: power it off first` });
+  fs.rmSync(path.join(DATA, id), { recursive: true, force: true });
+  log('emu', `profile ${p.name}: data wiped`);
+}
+
+// Export: a .tar.gz of profile.json (name, model, image) and data/. Import makes a new profile from one.
+function exportProfile(res, id) {
+  const p = profiles.find((q) => q.id === id);
+  if (!p) { res.writeHead(404); res.end('no such profile'); return; }
+  const tmp = fs.mkdtempSync(path.join(RUN, 'export-'));
+  fs.writeFileSync(path.join(tmp, 'profile.json'), JSON.stringify({ name: p.name, model: p.model, image: p.image }, null, 2) + '\n');
+  const data = path.join(DATA, id);
+  fs.mkdirSync(data, { recursive: true });
+  const tar = spawn('tar', ['-czf', '-', '-C', tmp, 'profile.json', '-C', data, '--transform', 's,^\\./,data/,', '.'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Disposition': `attachment; filename="${id}.t48profile.tar.gz"` });
+  tar.stdout.pipe(res);
+  lines('emu', tar.stderr);
+  tar.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
+}
+
+const IMPORT_MAX = 1 << 30;
+function importProfile(req, res) {
+  const reply = (code, o) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+  const tmp = fs.mkdtempSync(path.join(DATA, '.import-'));
+  const done = (err) => { fs.rmSync(tmp, { recursive: true, force: true }); if (err) reply(400, { error: err }); };
+  // GNU tar keeps members inside tmp: it strips leading slashes and refuses names with ..
+  const tar = spawn('tar', ['-xzf', '-', '-C', tmp, '--no-same-owner', '--no-same-permissions'], { stdio: ['pipe', 'ignore', 'pipe'] });
+  let size = 0, errText = '';
+  tar.stderr.on('data', (d) => { errText += d; });
+  req.on('data', (d) => { size += d.length; if (size > IMPORT_MAX) { req.destroy(); tar.kill(); } });
+  req.pipe(tar.stdin);
+  tar.stdin.on('error', () => {});
+  tar.on('exit', (code) => {
+    if (size > IMPORT_MAX) return done('That file is too big');
+    if (code !== 0) return done(`Not a profile export (${errText.trim().split('\n')[0] || 'tar failed'})`);
+    let meta;
+    try { meta = JSON.parse(fs.readFileSync(path.join(tmp, 'profile.json'), 'utf8')); } catch { return done('Not a profile export: no profile.json'); }
+    if (!MODELS.includes(meta.model)) return done(`Unknown model ${String(meta.model).slice(0, 20)}`);
+    const name = String(meta.name || 'Imported').trim().slice(0, 40) || 'Imported';
+    let image = String(meta.image || '');
+    const note = !NAME_RE.test(image) || !readInfo(image) ? `its image ${image.slice(0, 40)} is not built here` : '';
+    if (note) image = sup.image || (listImages()[0] || {}).name || DEFAULT_IMAGE;
+    const p = { id: profileId(name), name, model: meta.model, image };
+    const from = path.join(tmp, 'data');
+    if (fs.existsSync(from)) fs.renameSync(from, path.join(DATA, p.id));
+    else fs.mkdirSync(path.join(DATA, p.id), { recursive: true });
+    profiles.push(p);
+    saveProfiles();
+    log('emu', `profile ${p.name} imported${note ? `; ${note}, so it boots ${image}` : ''}`);
+    done();
+    reply(200, { ok: true, id: p.id, note });
+  });
+}
+
 function deleteProfile(c, id) {
   const p = profiles.find((q) => q.id === id);
   if (!p) return;
@@ -396,6 +467,8 @@ function onText(c, s) {
     case 'boot': boot(String(m.profile || '')); break;
     case 'profile': saveProfile(c, m); break;
     case 'profile-delete': deleteProfile(c, String(m.id || '')); break;
+    case 'profile-copy': duplicateProfile(c, String(m.id || '')); break;
+    case 'profile-reset': resetProfile(c, String(m.id || '')); break;
     case 'build': {
       const name = String(m.name || ''), on = m.boot ? profiles.find((p) => p.id === m.boot) : null;
       build(name, m.ref ? String(m.ref) : '').then((ok) => {
@@ -445,6 +518,13 @@ function originOK(req) {
 const server = http.createServer((req, res) => {
   if (!hostOK(req)) { res.writeHead(403, { 'Content-Type': 'text/plain' }); res.end('This emulator only answers to localhost (see T48_EMU_HOSTS).\n'); return; }
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  const exp = p.match(/^\/profiles\/([a-z0-9-]+)\/export$/);
+  if (exp && req.method === 'GET') return exportProfile(res, exp[1]);
+  if (p === '/profiles/import' && req.method === 'POST') {
+    // a page elsewhere could post here too: browsers send Origin with a POST, so it must be ours
+    if (!req.headers.origin || !originOK(req)) { res.writeHead(403); res.end(); return; }
+    return importProfile(req, res);
+  }
   if (p === '/') p = '/index.html';
   const file = path.join(WEB, path.normalize(p));
   if (!file.startsWith(WEB + path.sep)) { res.writeHead(403); res.end(); return; }
