@@ -1,0 +1,81 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Build one bootable emulator image from the firmware source.
+#
+#   build-image.sh NAME          the firmware checkout as it is now (uncommitted changes included)
+#   build-image.sh NAME REF      a branch, tag or commit of it, via git archive (no network)
+#
+# The image lands in $T48_EMU_IMAGES/NAME: bin/ (t48-shell with the web
+# backends, t48-audiod), apps/ (libt48's examples and the apps repo's apps,
+# built for this machine) and info.json. The sources are only read.
+# APPS_SKIP: apps not to build (default: cameras, which downloads and builds FFmpeg).
+set -eu
+NAME=${1:?usage: build-image.sh NAME [REF]}
+REF=${2:-}
+FW_SRC=${T48_FW_SRC:-/src/yealink-t48s}
+APPS_SRC=${T48_APPS_SRC:-/src/yealink-t48s-apps}
+IMAGES=${T48_EMU_IMAGES:-/var/lib/t48-emu/images}
+EMU=${T48_EMU_HOME:-/opt/t48-emu}
+APPS_SKIP=${APPS_SKIP-cameras}
+JOBS=$(nproc 2>/dev/null || echo 4)
+
+case "$NAME" in *[!A-Za-z0-9._-]*|''|.*) echo "bad image name: $NAME" >&2; exit 2;; esac
+
+W=$IMAGES/.build-$NAME
+rm -rf "$W" && mkdir -p "$W/src" "$W/apps" "$W/appsrc"
+trap 'rm -rf "$W"' EXIT
+
+if [ -n "$REF" ]; then
+    COMMIT=$(git -C "$FW_SRC" rev-parse --verify --quiet "$REF^{commit}") || { echo "no such ref: $REF" >&2; exit 2; }
+    DESC=$(git -C "$FW_SRC" describe --always --tags "$COMMIT" 2>/dev/null || echo "$COMMIT")
+    echo "== source: $REF ($DESC)"
+    git -C "$FW_SRC" archive --format=tar "$COMMIT" | tar -x -C "$W/src"
+else
+    DESC="working copy, $(git -C "$FW_SRC" describe --always --tags --dirty 2>/dev/null || echo 'not a git checkout')"
+    COMMIT=$(git -C "$FW_SRC" rev-parse HEAD 2>/dev/null || echo "")
+    echo "== source: $DESC"
+    tar -C "$FW_SRC" --exclude=.git --exclude='build' --exclude='build-*' -cf - . | tar -x -C "$W/src"
+fi
+
+echo "== shell, audio service, libt48"
+make -s -j"$JOBS" -C "$EMU/native" FW="$W/src" OUT="$W/bin" T48_VERSION="emu $DESC"
+
+echo "== apps"
+for a in clock tones lamps mic fliptest; do
+    [ -d "$W/bin/libt48/examples/$a" ] && cp -r "$W/bin/libt48/examples/$a" "$W/apps/$a"
+done
+# a stand-in SDK: the firmware's own app.mk, with libt48's source beside it
+if [ -f "$W/src/sdk/app.mk" ] && [ -d "$APPS_SRC/apps" ]; then
+    mkdir -p "$W/sdk/share/t48" "$W/sdk/bin"
+    cp "$W/src/sdk/app.mk" "$W/sdk/share/t48/app.mk"
+    ln -s "$W/src/libt48" "$W/sdk/share/t48/libt48"
+    for d in "$APPS_SRC"/apps/*/; do
+        a=$(basename "$d")
+        case " $APPS_SKIP " in *" $a "*) echo "   $a: skipped"; continue;; esac
+        cp -r "$d" "$W/appsrc/$a"
+        rm -rf "$W/appsrc/$a/build"
+        if make -s -C "$W/appsrc/$a" T48_SDK="$W/sdk" O="$W/appsrc/$a/build" HOST_CC=cc \
+                "$W/appsrc/$a/build/host/$a/$a" >"$W/appsrc/$a.log" 2>&1; then
+            cp -r "$W/appsrc/$a/build/host/$a" "$W/apps/$a"
+            echo "   $a"
+        else
+            echo "   $a: FAILED to build (last lines below), left out"
+            tail -n 5 "$W/appsrc/$a.log" | sed 's/^/      /'
+        fi
+    done
+else
+    echo "   this source has no sdk/app.mk, or no apps repo is mounted: libt48's examples only"
+fi
+
+# what the page shows; then swap it in
+NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+printf '{"name":"%s","ref":"%s","commit":"%s","desc":"%s","built":"%s"}\n' \
+    "$NAME" "$(printf %s "${REF:-working copy}" | tr -d '"\\')" "$COMMIT" "$(printf %s "$DESC" | tr -d '"\\')" "$NOW" > "$W/info.json"
+mkdir -p "$W/image"
+mv "$W/bin" "$W/apps" "$W/info.json" "$W/image/"
+rm -rf "$W/image/bin/libt48" "$W/image/bin/shell" "$W/image/bin/audiod"
+rm -rf "$IMAGES/$NAME.old"
+[ -d "$IMAGES/$NAME" ] && mv "$IMAGES/$NAME" "$IMAGES/$NAME.old"
+mv "$W/image" "$IMAGES/$NAME"
+rm -rf "$IMAGES/$NAME.old"
+echo "== built image $NAME"

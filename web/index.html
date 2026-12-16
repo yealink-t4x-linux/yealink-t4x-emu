@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>T48S emulator</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>T48S emulator <span class="sub">open firmware</span></h1>
+  <div class="boot">
+    <span id="status" class="pill">connecting…</span>
+    <label for="image-select">Image</label>
+    <select id="image-select"></select>
+    <button id="boot-btn">Boot</button>
+    <button id="stop-btn" class="quiet">Power off</button>
+  </div>
+</header>
+
+<main>
+  <section class="phone-wrap">
+    <div id="phone" class="phone">
+      <canvas id="screen" width="800" height="480" tabindex="0" aria-label="The phone's touchscreen"></canvas>
+      <div id="screen-msg" class="screen-msg">Connecting…</div>
+    </div>
+    <p class="keys-help">
+      Keyboard: digits, <kbd>*</kbd> <kbd>#</kbd>, arrows, <kbd>Enter</kbd> OK, <kbd>Esc</kbd> X (hold for Home),
+      <kbd>Space</kbd> handset, <kbd>S</kbd> speaker, <kbd>M</kbd> mute, <kbd>E</kbd> headset,
+      <kbd>V</kbd> message, <kbd>O</kbd> hold, <kbd>R</kbd> redial, <kbd>T</kbd> transfer, <kbd>+</kbd>/<kbd>-</kbd> volume.
+    </p>
+  </section>
+
+  <aside>
+    <div class="card">
+      <h2>Sound</h2>
+      <div class="row">
+        <button id="sound-btn">Turn on sound</button>
+        <button id="mic-btn" disabled>Microphone off</button>
+      </div>
+      <div class="meter"><div id="mic-level"></div></div>
+      <p class="note" id="sound-note">The browser needs a click before it can play sound. The microphone needs <code>localhost</code> or HTTPS.</p>
+    </div>
+
+    <div class="card">
+      <h2>Phone</h2>
+      <dl id="state">
+        <dt>Screen</dt><dd data-s="screen">–</dd>
+        <dt>Call</dt><dd data-s="phone">–</dd>
+        <dt>Audio route</dt><dd data-s="audio_route">–</dd>
+        <dt>Handset</dt><dd data-s="hook">–</dd>
+        <dt>Backlight</dt><dd data-s="backlight">–</dd>
+        <dt>App</dt><dd data-s="app">–</dd>
+        <dt>SIP</dt><dd data-s="sip">–</dd>
+        <dt>Audio service</dt><dd data-s="audio">–</dd>
+      </dl>
+    </div>
+
+    <div class="card">
+      <h2>Images</h2>
+      <ul id="images" class="images"></ul>
+      <form id="build-form">
+        <h3>Build an image</h3>
+        <label for="build-ref">From</label>
+        <select id="build-ref"><option value="">Working copy (uncommitted changes included)</option></select>
+        <label for="build-name">Name</label>
+        <input id="build-name" placeholder="e.g. main or v1.4.0" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,39}" required>
+        <label class="check"><input type="checkbox" id="build-boot" checked> Boot it when built</label>
+        <button type="submit" id="build-btn">Build</button>
+      </form>
+    </div>
+
+    <details class="card" id="log-card">
+      <summary><h2>Log</h2></summary>
+      <pre id="log"></pre>
+    </details>
+  </aside>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

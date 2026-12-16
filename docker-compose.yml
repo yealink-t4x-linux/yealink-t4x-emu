@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# docker compose up --build    then open http://localhost:8048/
+#
+# T48_FW and T48_APPS point at the firmware and apps checkouts (default: beside
+# this folder). They are mounted read-only; images and each image's settings
+# live in the t48-emu volume.
+services:
+  emu:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${T48_EMU_PORT:-8048}:8048"
+    volumes:
+      - ${T48_FW:-../yealink-t48s}:/src/yealink-t48s:ro
+      - ${T48_APPS:-../yealink-t48s-apps}:/src/yealink-t48s-apps:ro
+      - t48-emu:/var/lib/t48-emu
+      # the emulator's own parts, so edits show without rebuilding the container:
+      # the page on reload, native/ on the next image build, bridge/ on a restart
+      - ./web:/opt/t48-emu/web:ro
+      - ./native:/opt/t48-emu/native:ro
+      - ./scripts:/opt/t48-emu/scripts:ro
+      - ./bridge:/opt/t48-emu/bridge:ro
+    tmpfs:
+      - /run/t48-emu
+volumes:
+  t48-emu:

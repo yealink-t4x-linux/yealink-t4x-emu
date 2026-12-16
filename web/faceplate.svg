@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 1000" class="faceplate" font-family="Inter, 'Helvetica Neue', Arial, sans-serif">
+  <!-- An original drawing of a T48S-style desk phone, for the emulator. Every
+       pressable part is a <g class="key" data-key="NAME">, named as the
+       firmware's simulator names keys. The screen area (520,70 880x528) is
+       left empty: the page lays its canvas over it. -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#34373c"/>
+      <stop offset="1" stop-color="#1d1f22"/>
+    </linearGradient>
+    <linearGradient id="deck" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b2e32"/>
+      <stop offset="1" stop-color="#232528"/>
+    </linearGradient>
+    <linearGradient id="keycap" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4a4f56"/>
+      <stop offset="1" stop-color="#383c42"/>
+    </linearGradient>
+    <linearGradient id="keycap-down" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2e3136"/>
+      <stop offset="1" stop-color="#3a3e44"/>
+    </linearGradient>
+    <linearGradient id="handset-fill" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#26282c"/>
+      <stop offset="0.45" stop-color="#3b3f45"/>
+      <stop offset="1" stop-color="#202226"/>
+    </linearGradient>
+    <radialGradient id="ring" cx="0.5" cy="0.4" r="0.6">
+      <stop offset="0" stop-color="#454a51"/>
+      <stop offset="1" stop-color="#33363b"/>
+    </radialGradient>
+    <pattern id="grille" width="18" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="9" cy="9" r="3.2" fill="#121315"/>
+    </pattern>
+    <filter id="lift-shadow" x="-30%" y="-10%" width="160%" height="130%">
+      <feDropShadow dx="18" dy="24" stdDeviation="16" flood-color="#000" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+
+  <!-- body -->
+  <rect x="4" y="4" width="1492" height="992" rx="52" fill="url(#body)" stroke="#121315" stroke-width="4"/>
+  <rect x="396" y="632" width="1078" height="332" rx="26" fill="url(#deck)" stroke="#17181b" stroke-width="2"/>
+
+  <!-- handset cradle and hook switch -->
+  <rect x="48" y="44" width="300" height="912" rx="120" fill="#17181b" stroke="#0e0f11" stroke-width="3"/>
+  <rect x="170" y="440" width="56" height="90" rx="12" fill="#2c2f33" stroke="#0e0f11" stroke-width="2"/>
+  <text x="198" y="560" fill="#5f646b" font-size="16" text-anchor="middle">hook</text>
+
+  <!-- handset: click to lift or replace -->
+  <g class="handset" id="handset" data-hook="1">
+    <title>Handset: click to lift or put down (Space)</title>
+    <path d="M178,70 H218 C275,70 313,100 313,160 C313,215 290,250 278,262 V738 C290,750 313,785 313,840
+             C313,900 275,930 218,930 H178 C121,930 83,900 83,840 C83,785 106,750 118,738 V262
+             C106,250 83,215 83,160 C83,100 121,70 178,70 Z"
+          fill="url(#handset-fill)" stroke="#111214" stroke-width="3"/>
+    <path d="M150,300 V700" stroke="#4a4f56" stroke-width="3" stroke-linecap="round" opacity=".5"/>
+    <ellipse cx="198" cy="158" rx="62" ry="46" fill="url(#grille)"/>
+    <ellipse cx="198" cy="848" rx="44" ry="34" fill="url(#grille)"/>
+  </g>
+
+  <!-- message lamp -->
+  <circle cx="1448" cy="40" r="11" fill="#1a0f0f" stroke="#0e0f11" stroke-width="2"/>
+  <circle class="lamp lamp-red" id="lamp-message" cx="1448" cy="40" r="8"/>
+
+  <!-- screen bezel; the canvas goes over 520,70 880x528 -->
+  <rect x="498" y="48" width="924" height="572" rx="16" fill="#0a0b0c" stroke="#050506" stroke-width="3"/>
+  <rect x="520" y="70" width="880" height="528" fill="#000"/>
+
+  <!-- function keys -->
+  <g class="key" data-key="headset"><title>Headset (E)</title>
+    <rect class="cap" x="426" y="652" width="108" height="56" rx="12"/>
+    <circle class="lamp lamp-green" id="lamp-headset" cx="446" cy="680" r="6"/>
+    <text x="488" y="686" class="lbl">Headset</text></g>
+  <g class="key" data-key="mute"><title>Mute (M)</title>
+    <rect class="cap" x="544" y="652" width="108" height="56" rx="12"/>
+    <circle class="lamp lamp-red" id="lamp-mute" cx="564" cy="680" r="6"/>
+    <text x="604" y="686" class="lbl">Mute</text></g>
+  <g class="key" data-key="message"><title>Message (V)</title>
+    <rect class="cap" x="426" y="720" width="108" height="56" rx="12"/>
+    <text x="480" y="754" class="lbl">Message</text></g>
+  <g class="key" data-key="hold"><title>Hold (O)</title>
+    <rect class="cap" x="544" y="720" width="108" height="56" rx="12"/>
+    <text x="598" y="754" class="lbl">Hold</text></g>
+  <g class="key" data-key="redial"><title>Redial (R)</title>
+    <rect class="cap" x="426" y="788" width="108" height="56" rx="12"/>
+    <text x="480" y="822" class="lbl">Redial</text></g>
+  <g class="key" data-key="transfer"><title>Transfer (T)</title>
+    <rect class="cap" x="544" y="788" width="108" height="56" rx="12"/>
+    <text x="598" y="822" class="lbl">Transfer</text></g>
+
+  <!-- volume rocker -->
+  <rect x="424" y="866" width="230" height="64" rx="32" fill="#1a1b1e"/>
+  <g class="key" data-key="voldown"><title>Volume down (-)</title>
+    <path class="cap" d="M460,870 H537 V926 H460 A28,28 0 0 1 460,870 Z"/>
+    <text x="490" y="909" class="lbl big">−</text></g>
+  <g class="key" data-key="volup"><title>Volume up (+)</title>
+    <path class="cap" d="M541,870 H618 A28,28 0 0 1 618,926 H541 Z"/>
+    <text x="580" y="909" class="lbl big">+</text></g>
+  <text x="539" y="954" class="hint">volume</text>
+
+  <!-- navigation -->
+  <circle cx="820" cy="790" r="124" fill="#1a1b1e"/>
+  <circle cx="820" cy="790" r="118" fill="url(#ring)"/>
+  <g class="key nav" data-key="up"><title>Up (arrow key)</title>
+    <path class="cap ring" d="M736.56,706.56 A118,118 0 0 1 903.44,706.56 L856.77,753.23 A52,52 0 0 0 783.23,753.23 Z"/>
+    <polygon class="glyph" points="820,692 808,712 832,712"/></g>
+  <g class="key nav" data-key="right"><title>Right (arrow key)</title>
+    <path class="cap ring" d="M903.44,706.56 A118,118 0 0 1 903.44,873.44 L856.77,826.77 A52,52 0 0 0 856.77,753.23 Z"/>
+    <polygon class="glyph" points="918,790 898,778 898,802"/></g>
+  <g class="key nav" data-key="down"><title>Down (arrow key)</title>
+    <path class="cap ring" d="M903.44,873.44 A118,118 0 0 1 736.56,873.44 L783.23,826.77 A52,52 0 0 0 856.77,826.77 Z"/>
+    <polygon class="glyph" points="820,888 808,868 832,868"/></g>
+  <g class="key nav" data-key="left"><title>Left (arrow key)</title>
+    <path class="cap ring" d="M736.56,873.44 A118,118 0 0 1 736.56,706.56 L783.23,753.23 A52,52 0 0 0 783.23,826.77 Z"/>
+    <polygon class="glyph" points="722,790 742,778 742,802"/></g>
+  <g class="key" data-key="ok"><title>OK (Enter)</title>
+    <circle class="cap" cx="820" cy="790" r="46"/>
+    <text x="820" y="799" class="lbl">OK</text></g>
+  <g class="key" data-key="x"><title>X: back; hold for Home (Esc)</title>
+    <rect class="cap" x="962" y="652" width="78" height="56" rx="12"/>
+    <path class="glyph-line" d="M989,668 L1013,692 M1013,668 L989,692"/></g>
+
+  <!-- dial pad -->
+  <g class="key" data-key="1"><rect class="cap" x="1060" y="652" width="82" height="60" rx="12"/><text x="1101" y="688" class="digit">1</text><text x="1101" y="704" class="sub">∞</text></g>
+  <g class="key" data-key="2"><rect class="cap" x="1154" y="652" width="82" height="60" rx="12"/><text x="1195" y="688" class="digit">2</text><text x="1195" y="704" class="sub">ABC</text></g>
+  <g class="key" data-key="3"><rect class="cap" x="1248" y="652" width="82" height="60" rx="12"/><text x="1289" y="688" class="digit">3</text><text x="1289" y="704" class="sub">DEF</text></g>
+  <g class="key" data-key="4"><rect class="cap" x="1060" y="724" width="82" height="60" rx="12"/><text x="1101" y="760" class="digit">4</text><text x="1101" y="776" class="sub">GHI</text></g>
+  <g class="key" data-key="5"><rect class="cap" x="1154" y="724" width="82" height="60" rx="12"/><text x="1195" y="760" class="digit">5</text><text x="1195" y="776" class="sub">JKL</text></g>
+  <g class="key" data-key="6"><rect class="cap" x="1248" y="724" width="82" height="60" rx="12"/><text x="1289" y="760" class="digit">6</text><text x="1289" y="776" class="sub">MNO</text></g>
+  <g class="key" data-key="7"><rect class="cap" x="1060" y="796" width="82" height="60" rx="12"/><text x="1101" y="832" class="digit">7</text><text x="1101" y="848" class="sub">PQRS</text></g>
+  <g class="key" data-key="8"><rect class="cap" x="1154" y="796" width="82" height="60" rx="12"/><text x="1195" y="832" class="digit">8</text><text x="1195" y="848" class="sub">TUV</text></g>
+  <g class="key" data-key="9"><rect class="cap" x="1248" y="796" width="82" height="60" rx="12"/><text x="1289" y="832" class="digit">9</text><text x="1289" y="848" class="sub">WXYZ</text></g>
+  <g class="key" data-key="star"><rect class="cap" x="1060" y="868" width="82" height="60" rx="12"/><text x="1101" y="910" class="digit">*</text></g>
+  <g class="key" data-key="0"><rect class="cap" x="1154" y="868" width="82" height="60" rx="12"/><text x="1195" y="904" class="digit">0</text><text x="1195" y="920" class="sub">+</text></g>
+  <g class="key" data-key="hash"><rect class="cap" x="1248" y="868" width="82" height="60" rx="12"/><text x="1289" y="906" class="digit">#</text></g>
+
+  <!-- speakerphone -->
+  <g class="key" data-key="speaker"><title>Speakerphone (S)</title>
+    <rect class="cap" x="1350" y="652" width="100" height="276" rx="16"/>
+    <circle class="lamp lamp-green" id="lamp-speaker" cx="1400" cy="684" r="7"/>
+    <g class="glyph" transform="translate(1400,790)">
+      <path d="M-22,-12 H-10 L6,-28 V28 L-10,12 H-22 Z"/>
+      <path class="glyph-line thin" d="M14,-14 A20,20 0 0 1 14,14 M22,-24 A34,34 0 0 1 22,24"/>
+    </g>
+    <text x="1400" y="902" class="lbl small">Speaker</text></g>
+</svg>
