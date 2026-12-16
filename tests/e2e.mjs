@@ -5,12 +5,16 @@
 //
 //   node tests/e2e.mjs [http://localhost:8048]      (Node 22 or later; no packages)
 //
+// With EMU_CONTAINER=NAME (the container's name, for docker exec) it also makes a SIP call:
+// tests/far-end.sh starts a second baresip in the container that answers and plays a tone.
+//
 // OUT (default tests/out) gets t48s.png, t46s.png and bridge.log. Exits 1 on the first failure.
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import png from '../bridge/png.js';
+import { execFileSync } from 'node:child_process';
 
 const BASE = new URL(process.argv[2] || process.env.EMU_URL || 'http://localhost:8048');
 const OUT = process.env.OUT || path.join(path.dirname(new URL(import.meta.url).pathname), 'out');
@@ -198,6 +202,54 @@ async function httpApi() {
   check(r.status === 403, 'API: another site\'s page is refused');
 }
 
+// a SIP call from a profile of its own to a far end in the container, through baresip and the
+// audio service: the call connects and its sound (the far end's 440 Hz tone) reaches the page
+async function sipCall(container) {
+  const image = em.status.image;
+  const info = em.images.find((i) => i.name === image);
+  const imgDir = info && info.builtin ? `/opt/t48-emu/images-builtin/${image}` : `/var/lib/t48-emu/images/${image}`;
+  const far = (...args) => execFileSync('docker', ['exec', '-i', container, 'sh', '-s', ...args],
+    { input: fs.readFileSync(new URL('far-end.sh', import.meta.url)), encoding: 'utf8' }).trim();
+  send({ t: 'profile', name: 'CI call', model: 't48s', image, boot: true });
+  await until(() => em.profiles.some((p) => p.name === 'CI call'), 'a profile for the call');
+  const prof = em.profiles.find((p) => p.name === 'CI call');
+  try {
+    await until(() => em.status.profile === prof.id && em.status.status === 'running' && em.state.screen === 'idle', 'the call profile boots', 60000);
+    ok(far('start', imgDir, `/var/lib/t48-emu/data/${prof.id}`));
+    await until(() => em.log.some((l) => /t48ctrl: listening/.test(l)) && em.state.sip === 'up', 'the phone\'s baresip starts with the account', 20000);
+    ok('the phone\'s baresip is up with the account');
+    send({ t: 'audio', on: true });
+    send({ t: 'hook', off: true });
+    await until(() => em.state.phone === 'dial', 'dial tone');
+    for (const k of ['1', '0', '0', '2', 'hash']) { send({ t: 'key', name: k, down: true }); await sleep(60); send({ t: 'key', name: k, down: false }); await sleep(120); }
+    await until(() => em.state.phone === 'incall', 'the call connects', 15000);
+    ok(`the call connects (peer ${em.state.peer})`);
+    // the far end's tone, by zero crossings over a second and a half of the loudspeaker
+    const pcm = [];
+    const grab = (e) => { if (typeof e.data !== 'string') { const b = Buffer.from(e.data); if (b[0] === 2) pcm.push(b.subarray(1)); } };
+    sock.addEventListener('message', grab);
+    await sleep(1500);
+    sock.removeEventListener('message', grab);
+    const all = Buffer.concat(pcm), n = all.length >> 1;
+    let zc = 0, sq = 0;
+    for (let i = 1; i < n; i++) { const a = all.readInt16LE((i - 1) * 2), b = all.readInt16LE(i * 2); if ((a < 0) !== (b < 0)) zc++; sq += b * b; }
+    const hz = Math.round(zc / 2 / (n / 16000)), rms = Math.round(Math.sqrt(sq / Math.max(1, n)));
+    check(n > 16000 && rms > 200 && Math.abs(hz - 440) < 40, 'the far end\'s 440 Hz tone is heard', `${(n / 16000).toFixed(2)} s, RMS ${rms}, about ${hz} Hz`);
+    ok(`the far end's tone is heard: about ${hz} Hz, RMS ${rms}`);
+    savePNG(path.join(OUT, 'in-call.png'));
+    send({ t: 'hook', off: false });
+    await until(() => em.state.phone === 'idle', 'hanging up ends the call');
+    ok('hanging up ends the call');
+    send({ t: 'audio', on: false });
+  } finally {
+    try { far('stop'); } catch { /* gone */ }
+    const back = em.profiles.find((p) => p.model === 't48s' && p.name !== 'CI call');
+    if (back) { send({ t: 'boot', profile: back.id }); await until(() => em.status.profile === back.id && em.status.status === 'running', 'back to the T48S', 60000).catch(() => {}); }
+    send({ t: 'profile-delete', id: prof.id });
+    await until(() => !em.profiles.some((p) => p.name === 'CI call'), 'the call profile is deleted').catch(() => {});
+  }
+}
+
 async function security() {
   const host = BASE.host;
   check((await upgrade(host, BASE.origin)).includes(' 101 '), 'the page\'s own origin may connect');
@@ -220,6 +272,8 @@ try {
   for (const model of ['t48s', 't46s']) await bootModel(model);
   await httpApi();
   await profileTools();
+  if (process.env.EMU_CONTAINER) await sipCall(process.env.EMU_CONTAINER);
+  else console.log('     (no EMU_CONTAINER: the SIP call is not tried)');
 } catch (e) {
   if (!failures) { failures++; console.log(`FAIL ${e.message}`); }
 } finally {

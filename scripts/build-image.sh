@@ -12,7 +12,8 @@
 # repositories (default M0LTE/yealink-t48s and M0LTE/yealink-t48s-apps).
 #
 # The image lands in $T48_EMU_IMAGES/NAME: bin/ (t48-shell with the web
-# backends, t48-audiod), apps/ (libt48's examples and the apps repo's apps,
+# backends, t48-audiod, t48-web, and sip/: baresip with the firmware's modules and its
+# t48-sip starter), apps/ (libt48's examples and the apps repo's apps,
 # built for this machine) and info.json. The sources are only read.
 # APPS_SKIP: apps not to build (default: cameras, which downloads and builds FFmpeg).
 set -eu
@@ -26,6 +27,8 @@ APPS_SKIP=${APPS_SKIP-cameras}
 FW_GITHUB=${T48_FW_GITHUB:-M0LTE/yealink-t48s}
 APPS_GITHUB=${T48_APPS_GITHUB:-M0LTE/yealink-t48s-apps}
 APPS_REF=${T48_APPS_REF:-main}
+# downloads and builds kept between images: baresip, by the hash of the firmware's sip/ folder
+CACHE=${T48_EMU_CACHE:-$(dirname "$IMAGES")/cache}
 JOBS=$(nproc 2>/dev/null || echo 4)
 
 case "$NAME" in *[!A-Za-z0-9._-]*|''|.*) echo "bad image name: $NAME" >&2; exit 2;; esac
@@ -72,6 +75,45 @@ fi
 
 echo "== shell, audio service, libt48"
 make -s -j"$JOBS" -C "$EMU/native" FW="$W/src" OUT="$W/bin" T48_VERSION="emu $DESC"
+
+# SIP: baresip with the firmware's own modules (t48ctrl, t48audio...), built for this machine
+# by the firmware's sip/build.sh. That builds OpenSSL, libre and opus too, so it takes some
+# minutes: the result is kept in $CACHE by the hash of sip/, and only a change there builds again.
+echo "== SIP (baresip)"
+if [ ! -f "$W/src/sip/build.sh" ] || [ ! -f "$W/src/sip/t48-sip" ]; then
+    echo "   this source has none"
+else
+    H=$(cd "$W/src/sip" && find . -type f ! -path './test/*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16)
+    S=$CACHE/sip-$H
+    if [ -x "$S/bin/baresip" ]; then
+        echo "   baresip from the cache (sip/ $H)"
+    else
+        echo "   building baresip for sip/ $H: a few minutes, once"
+        mkdir -p "$CACHE/dl"
+        rm -rf "$S.tmp"
+        # Sources before the firmware's 33b5746 always build OpenSSL for x86-64 on a PC: on an
+        # arm64 machine (Apple Silicon, Graviton) pick its aarch64 target instead, in this copy
+        if [ "$(uname -m)" = aarch64 ] && grep -q 'else OSSLT=linux-x86_64; fi' "$W/src/sip/build.sh"; then
+            sed -i 's/else OSSLT=linux-x86_64; fi/else OSSLT=linux-aarch64; fi/' "$W/src/sip/build.sh"
+            echo "   (an older sip/build.sh: OpenSSL set to aarch64 for this machine)"
+        fi
+        if TARGET=host T="$CACHE" DL="$CACHE/dl" OUT="$S.tmp" sh "$W/src/sip/build.sh" >"$W/sip.log" 2>&1 \
+                && [ -x "$S.tmp/bin/baresip" ]; then
+            rm -rf "$S.tmp/src" "$S.tmp/build-re" "$S.tmp/build-baresip" "$S.tmp/prefix"
+            rm -rf "$S" && mv "$S.tmp" "$S"
+            echo "   baresip built"
+        else
+            echo "   baresip: FAILED to build (last lines below), left out: no calls in this image"
+            tail -n 8 "$W/sip.log" | sed 's/^/      /'
+            rm -rf "$S.tmp"
+        fi
+    fi
+    if [ -x "$S/bin/baresip" ]; then
+        mkdir -p "$W/bin/sip"
+        cp "$S/bin/baresip" "$W/src/sip/t48-sip" "$W/src/sip/config/config" "$W/bin/sip/"
+        cp -r "$S/share/licences" "$W/bin/sip/licences" 2>/dev/null || true
+    fi
+fi
 
 echo "== web setup page"
 if [ ! -f "$W/src/webconfig/Makefile" ]; then

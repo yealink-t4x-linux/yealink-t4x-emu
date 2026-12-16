@@ -60,6 +60,16 @@ The firmware's web setup page (`t48-web`, [docs/web.md](../yealink-t48s/docs/web
 
 The phone's own screens show its address inside the container (such as `http://172.18.0.2/`). A browser on a Mac or Windows host can't reach that address; use the 8049 link. On the phone, `t48-apply` and runit start `t48-web`. Here the bridge watches the `web=on` setting and starts it, and it stops by itself when turned off. HTTPS isn't published yet (see below).
 
+## Calls
+
+Each image has baresip with the firmware's own modules, started as on the phone by the firmware's `t48-sip` from the profile's SIP accounts, its call audio through the emulator's audio service, so the call is heard in the browser and the microphone is sent.
+
+1. On the emulated phone, **Settings, Accounts**: an account with your provider or PBX (user, password, domain), as on a real phone. Or the web setup page.
+2. Saving it restarts baresip with the account, as `t48-apply` does on the phone; the status bar shows it registered.
+3. Lift the handset or press Speaker, dial, and **#** to send.
+
+The container reaches the network through Docker's NAT, as a phone behind a router does. Building baresip (with OpenSSL, libre and opus, by the firmware's `sip/build.sh`) takes a few minutes the first time; it is kept in `state/cache/` by the hash of the firmware's `sip/` folder, so only a change there builds it again. An image whose source has no `sip/` boots without calls.
+
 ## Images: what the phone boots
 
 An image is one build of the firmware: `t48-shell`, `t48-audiod`, libt48, and the apps (libt48's examples and every app in the apps repo, built for this machine).
@@ -124,7 +134,8 @@ Changes to the firmware itself: Rebuild the working-copy image from the page.
 
 ## Not done yet
 
-- **SIP calls.** baresip is not in the container yet, so the phone shows *No service*. The firmware's `sip/` already builds baresip with its `t48ctrl` and `t48audio` modules for a PC (`TARGET=host sip/build.sh`). The next step is to build it into each image and start it beside the shell with `--sip`. A Kamailio registrar in the compose file (`sip/test/kamailio.cfg`) would let two emulated phones call each other.
+- **Two phones at once**, with a registrar in the compose file so they can call each other (held: [NOTES.md](NOTES.md)).
+- **Calls in from outside** need the SIP and RTP ports reachable; only outgoing calls, and incoming ones through the registration, work from behind Docker's NAT.
 - **HTTPS for the web setup page.** Port 443 isn't published, and the page's redirect to HTTPS would go to port 443 on this machine rather than a published port. Plain HTTP works.
 - **SSH** (Settings, Access, SSH): `dropbear` and `t48-access` aren't in the container.
 - **Sharing beyond localhost.** The port is bound to 127.0.0.1. Serving it to others needs HTTPS for the microphone, and some thought about who may build and boot images.

@@ -33,7 +33,8 @@ const FW_SRC = process.env.T48_FW_SRC || '/src/yealink-t48s';
 const SCREEN_SOCK = path.join(RUN, 'screen.sock');
 const AUDIO_SOCK = path.join(RUN, 'audio.sock');
 const AUDIOD_DIR = path.join(RUN, 'audiod');
-const WEB_RUN = path.join(RUN, 'web');          // t48-web's status file, which the shell watches for the pairing code
+const WEB_RUN = path.join(RUN, 'web');
+const SIP_RUN = path.join(RUN, 'sip');           // baresip's run folder: its accounts, config and ctrl.sock          // t48-web's status file, which the shell watches for the pairing code
 const APPLY = path.join(HOME, 'scripts/apply.sh');
 const WEB_PORT = +(process.env.T48_EMU_WEB_PORT || 8049);   // where the host sees the phone's port 80
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
@@ -86,6 +87,8 @@ function lines(src, stream) {
 }
 
 function stopPhone() {
+  sup.startSip = null;   // baresip is not to be started again
+  sup.sip = null;
   const procs = sup.procs;
   sup.procs = [];
   if (!procs.length) return Promise.resolve();
@@ -321,13 +324,14 @@ async function boot(id) {
   for (const s of [SCREEN_SOCK, AUDIO_SOCK]) try { fs.unlinkSync(s); } catch { /* not there */ }
 
   const env = { ...process.env, T48_EMU_SCREEN: SCREEN_SOCK, T48_BACKLIGHT: path.join(data, 'bl') };
-  const start = sup.start = (src, file, args) => {
-    const p = spawn(file, args, { env, cwd: data, stdio: ['ignore', 'pipe', 'pipe'] });
+  const start = sup.start = (src, file, args, more = {}) => {
+    const p = spawn(file, args, { env: { ...env, ...more }, cwd: data, stdio: ['ignore', 'pipe', 'pipe'] });
     lines(src, p.stdout);
     lines(src, p.stderr);
     p.on('exit', (code, sig) => {
       if (!sup.procs.includes(p)) return;   // stopped on purpose
       if (src === 'web') { sup.procs = sup.procs.filter((q) => q !== p); sup.web = null; log('emu', `the web setup page stopped (${sig || 'exit ' + code})`); broadcastWeb(); return; }
+      if (src === 'sip') { sipEnded(p, code, sig); return; }
       log('emu', `${src} ended (${sig || 'exit ' + code})`);
       if (src === 'shell') { stopPhone(); status('stopped', `the shell ended (${sig || 'exit ' + code})`); }
     });
@@ -337,6 +341,25 @@ async function boot(id) {
   };
   log('emu', `booting ${prof.name}: ${name} as the ${model.toUpperCase()}`);
   start('audiod', path.join(img, 'bin/t48-audiod'), ['--mic', 'web:' + AUDIO_SOCK, '--run-dir', AUDIOD_DIR]);
+  // SIP: baresip with the firmware's modules, started by the firmware's own t48-sip from the
+  // profile's accounts (config/sip, sip2...), its call audio through the audio service
+  sup.startSip = null;
+  const sipDir = path.join(img, 'bin/sip');
+  if (fs.existsSync(path.join(sipDir, 'baresip'))) {
+    fs.rmSync(SIP_RUN, { recursive: true, force: true });
+    fs.mkdirSync(SIP_RUN, { recursive: true, mode: 0o700 });
+    const conf = path.join(RUN, 'sip.config');
+    fs.writeFileSync(conf, fs.readFileSync(path.join(sipDir, 'config'), 'utf8') + `\nt48audio_socket\t\t${path.join(AUDIOD_DIR, 'call.sock')}\n`);
+    sup.sip = { proc: null, data, at: 0, tries: 0, waitFor: null };
+    sup.startSip = () => {
+      sup.sip.at = Date.now();
+      sup.sip.proc = start('sip', path.join(sipDir, 't48-sip'), [], {
+        T48_SIP_SETTINGS: path.join(data, 'config/sip'), T48_SIP_CONFIG: conf, T48_SIP_RUN: SIP_RUN,
+        T48_SIP_CERTS: path.join(data, 'config/certs'), T48_SIP_E2E: path.join(data, 'config/e2e'),
+        BARESIP: path.join(sipDir, 'baresip'),
+      });
+    };
+  } else log('emu', `${name} has no baresip: no calls`);
   await new Promise((r) => setTimeout(r, 300));
   // older builds know fewer options: pass only those this one's --help lists
   const sim = path.join(img, 'bin/t48-sim');
@@ -352,6 +375,7 @@ async function boot(id) {
   opt('--audio', path.join(AUDIOD_DIR, 'ctl.sock'));
   opt('--apply', APPLY);
   opt('--web', WEB_RUN);
+  if (sup.startSip) opt('--sip', path.join(SIP_RUN, 'ctrl.sock'));
   if (model !== 't48s') {
     if (help.includes('--model ')) args.push('--model', model);
     else { log('emu', `this image's shell has no --model: booting it as a T48S`); sup.model = 't48s'; }
@@ -425,6 +449,40 @@ async function refs(cb) {
   const [gh, local] = await Promise.all([githubRefs(), localRefs()]);
   cb({ refs: [...gh, ...local], local: HAS_CHECKOUT });
 }
+
+// ---------------------------------------------------------------- SIP: baresip, as runit runs it on the phone
+// t48-sip starts when the profile has SIP accounts (config/sip, sip2...). One that ends at once
+// (no usable account) waits until those settings change; one that ran and stopped (apply.sh
+// stops it when they change; or a crash) starts again, backing off to 30 s between tries.
+function sipSettings(data) {
+  try {
+    return fs.readdirSync(path.join(data, 'config')).filter((f) => /^sip([1-9]|1[0-6])?$/.test(f))
+      .map((f) => `${f}:${fs.statSync(path.join(data, 'config', f)).mtimeMs}`).sort().join(',');
+  } catch { return ''; }
+}
+
+function sipEnded(p, code, sig) {
+  sup.procs = sup.procs.filter((q) => q !== p);
+  if (!sup.sip || sup.sip.proc !== p) return;
+  sup.sip.proc = null;
+  const quick = Date.now() - sup.sip.at < 3000 && code !== null;
+  if (quick) { sup.sip.waitFor = sipSettings(sup.sip.data); log('emu', 'baresip did not start: it starts again when the SIP settings change'); }
+  else { sup.sip.waitFor = null; sup.sip.tries++; log('emu', `baresip stopped (${sig || 'exit ' + code}): starting it again`); }
+}
+
+function watchSip() {
+  const s = sup.sip;
+  if (!s || !sup.startSip || s.proc || sup.status !== 'running') return;
+  const now = sipSettings(s.data);
+  if (!now) return;                                  // no accounts: nothing to run
+  if (s.waitFor !== null && now === s.waitFor) return;   // the same settings that failed
+  const backoff = s.waitFor === null && s.tries ? Math.min(30000, 1000 * 2 ** (s.tries - 1)) : 0;
+  if (Date.now() - s.at < backoff) return;
+  if (s.waitFor !== null) s.tries = 0;
+  s.waitFor = null;
+  sup.startSip();
+}
+setInterval(watchSip, 1000);
 
 // ---------------------------------------------------------------- the phone's web setup page
 // On the phone, turning Web setup on at Settings, Access makes t48-apply start t48-web under
