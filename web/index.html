@@ -99,8 +99,11 @@
     </div>
 
     <div class="card">
-      <h2>Images</h2>
+      <h2>Images <span id="images-total" class="h2-note"></span></h2>
       <ul id="images" class="images"></ul>
+      <div class="row" id="images-unused-row" hidden>
+        <button type="button" class="quiet" id="images-unused" title="Delete every image that no profile boots">Delete unused</button>
+      </div>
       <form id="build-form">
         <h3>Build an image</h3>
         <label for="build-ref">From</label>

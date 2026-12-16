@@ -94,10 +94,38 @@ function readInfo(name) {
   catch { return null; }
 }
 
+// bytes on disk under a folder, links not followed
+function treeSize(dir) {
+  let total = 0;
+  const walk = (d) => {
+    let ents = [];
+    try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const f = path.join(d, e.name);
+      if (e.isDirectory()) walk(f);
+      else try { total += fs.lstatSync(f).size; } catch { /* gone */ }
+    }
+  };
+  walk(dir);
+  return total;
+}
+const sizes = new Map();   // image name -> { built, size }: an image does not change until it is rebuilt
+
 function listImages() {
   let names = [];
   try { names = fs.readdirSync(IMAGES).filter((n) => NAME_RE.test(n)); } catch { /* none yet */ }
-  return names.map(readInfo).filter(Boolean).sort((a, b) => (a.built < b.built ? 1 : -1));
+  return names.map((n) => {
+    const info = readInfo(n);
+    if (!info) return null;
+    let s = sizes.get(n);
+    if (!s || s.built !== info.built) sizes.set(n, s = { built: info.built, size: treeSize(path.join(IMAGES, n)) });
+    return { ...info, size: s.size };
+  }).filter(Boolean).sort((a, b) => (a.built < b.built ? 1 : -1));
+}
+
+function deleteImage(n) {
+  fs.rmSync(path.join(IMAGES, n), { recursive: true, force: true });
+  sizes.delete(n);
 }
 
 // ---------------------------------------------------------------- profiles
@@ -484,7 +512,16 @@ function onText(c, s) {
       if (!NAME_RE.test(n) || n === sup.image) { c.json({ t: 'error', text: 'Cannot delete the running image' }); break; }
       const users = profiles.filter((p) => p.image === n).map((p) => p.name);
       if (users.length) { c.json({ t: 'error', text: `${n} is the image of ${users.join(', ')}: give ${users.length > 1 ? 'them' : 'it'} another first` }); break; }
-      fs.rmSync(path.join(IMAGES, n), { recursive: true, force: true });
+      deleteImage(n);
+      broadcast({ t: 'images', images: listImages(), current: sup.image });
+      break;
+    }
+    case 'delete-unused': {
+      // every image no profile boots, other than the one running and the one being built
+      const gone = listImages().map((i) => i.name)
+        .filter((n) => n !== sup.image && !(sup.building && sup.building.name === n) && !profiles.some((p) => p.image === n));
+      for (const n of gone) deleteImage(n);
+      if (gone.length) log('emu', `deleted unused images: ${gone.join(', ')}`);
       broadcast({ t: 'images', images: listImages(), current: sup.image });
       break;
     }

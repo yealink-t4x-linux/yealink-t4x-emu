@@ -413,7 +413,22 @@ $('#profile-import-file').onchange = async (e) => {
   } catch (err) { alert(`Could not import ${f.name}: ${err.message}`); }
 };
 
+function bytes(n) {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+  return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)} ${u[i]}`;
+}
+
 function showImages() {
+  const total = images.reduce((a, i) => a + (i.size || 0), 0);
+  $('#images-total').textContent = images.length ? `${images.length} · ${bytes(total)}` : '';
+  const unused = images.filter((i) => i.name !== current && !profiles.some((p) => p.image === i.name));
+  $('#images-unused-row').hidden = !unused.length;
+  $('#images-unused').textContent = `Delete unused (${unused.length}, ${bytes(unused.reduce((a, i) => a + (i.size || 0), 0))})`;
+  $('#images-unused').onclick = () => {
+    if (confirm(`Delete ${unused.map((i) => i.name).join(', ')}? No profile boots ${unused.length > 1 ? 'them' : 'it'}.`)) send({ t: 'delete-unused' });
+  };
   const ul = $('#images');
   ul.innerHTML = '';
   if (!images.length) ul.innerHTML = '<li class="empty">No images yet.</li>';
@@ -422,7 +437,7 @@ function showImages() {
     const b = [['Rebuild', 'quiet', 'Build it again from the same source; a phone running it restarts', () => send({ t: 'build', name: i.name, ref: i.ref === 'working copy' ? '' : i.ref })]];
     if (!users.length && i.name !== current) b.push(['Delete', 'quiet', '', () => { if (confirm(`Delete the image ${i.name}?`)) send({ t: 'delete', name: i.name }); }]);
     ul.append(listRow(i.name === current ? 'current' : '', i.name + (i.name === current ? ' · booted' : ''),
-      `${i.desc} · built ${new Date(i.built).toLocaleString()}${users.length ? ' · used by ' + users.join(', ') : ''}`, b));
+      `${i.desc} · ${bytes(i.size || 0)} · built ${new Date(i.built).toLocaleString()}${users.length ? ' · used by ' + users.join(', ') : ' · unused'}`, b));
   }
 }
 

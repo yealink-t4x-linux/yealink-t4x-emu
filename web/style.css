@@ -106,6 +106,8 @@ dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 #build-form button { justify-self: start; margin-top: 4px; }
 #profile-form { margin-top: 12px; }
 #profile-form .row { margin-top: 4px; }
+.h2-note { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--quiet); margin-left: 6px; }
+#images-unused-row { margin-top: 8px; }
 #profile-more { padding-top: 8px; border-top: 1px solid var(--line); }
 button.danger { color: var(--bad); }
 .boot select#profile-select { max-width: 340px; }

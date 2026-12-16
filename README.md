@@ -52,7 +52,7 @@ The phone's own screens show its address inside the container (such as `http://1
 
 An image is one build of the firmware: `t48-shell`, `t48-audiod`, libt48, and the apps (libt48's examples and every app in the apps repo, built for this machine).
 
-- **Images** on the page lists the builds and which profiles use each, with **Rebuild** (a phone running that image restarts on the new build) and **Delete** (only for an image no profile uses). A profile picks its image when you make or edit it. **Power off** stops the phone.
+- **Images** on the page lists the builds with their size (the total is beside the heading) and which profiles use each, with **Rebuild** (a phone running that image restarts on the new build) and **Delete** (only for an image no profile uses). **Delete unused** clears every image no profile boots. A profile picks its image when you make or edit it. **Power off** stops the phone.
 - **Build an image** builds from the working copy (uncommitted changes included) or from any branch, tag or remote branch of the firmware checkout, read with `git archive`. Nothing is fetched from the network and the checkout is never written to. The log shows the build.
 - **Each profile keeps its own data**: settings, history, installed apps and app files. As on a real phone, changing a profile's image keeps its data. To try an image on clean data, make a new profile for it. A new profile starts at brightness 10. A profile keeps its model; make another for the other model.
 - **Boot it on this profile when built**, under Build an image, points the running profile at the new image and boots it.
