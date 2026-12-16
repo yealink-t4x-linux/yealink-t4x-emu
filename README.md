@@ -29,6 +29,7 @@ Open **http://localhost:8048/**. The first start builds an image from the firmwa
 - **The T48S's screen is a touchscreen.** Click and drag on it.
 - **The faceplate keys** work with the mouse or the keyboard. Digits, `*` and `#`; the arrows; `Enter` for OK; `Esc` for X (hold it for Home); `Space` lifts or replaces the handset; `S` speaker, `M` mute, `E` headset, `V` message, `O` hold, `R` redial, `T` transfer; `+` and `-` for volume.
 - **Click the handset** to lift it (dial tone, handset route) or put it back.
+- **Log** in the header opens the log of the phone's programs and image builds, with **Copy** to put it all on the clipboard. It opens by itself when a build starts.
 
 **Where things are kept:** `state/` in this folder (git ignores it). It holds the built images and each phone's data, and lasts through restarts, rebuilds and `docker compose down`. Each profile's data is `state/data/PROFILE`; the list of profiles is `state/profiles.json`. To start a phone afresh, make a new profile, or Power off and delete its folder. `T48_EMU_STATE=/some/folder` keeps them elsewhere.
 

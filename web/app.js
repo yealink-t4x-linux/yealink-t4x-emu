@@ -165,7 +165,8 @@ const KEYMAP = {
   s: 'speaker', m: 'mute', e: 'headset', v: 'message', o: 'hold', r: 'redial', t: 'transfer',
   F1: 'soft1', F2: 'soft2', F3: 'soft3', F4: 'soft4',
 };
-const typing = (e) => /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName);
+// keys typed into the page's own fields, or while the log is open, are not the phone's
+const typing = (e) => /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) || $('#log-dialog').open;
 const keyFor = (e) => KEYMAP[e.key.length === 1 ? e.key.toLowerCase() : e.key];
 window.addEventListener('keydown', (e) => {
   if (typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -398,12 +399,43 @@ $('#build-ref').addEventListener('change', (e) => {
 $('#build-form').addEventListener('submit', (e) => {
   e.preventDefault();
   send({ t: 'build', name: $('#build-name').value.trim(), ref: $('#build-ref').value, boot: $('#build-boot').checked ? currentProfile : null });
-  $('#log-card').open = true;
+  openLog();
 });
 $('#boot-btn').onclick = () => { const id = $('#profile-select').value; if (id) send({ t: 'boot', profile: id }); };
 $('#stop-btn').onclick = () => send({ t: 'stop' });
 
 // ------------------------------------------------------------------ log
+// a dialog over the page, opened from the header (and when a build starts), with Copy
+function openLog() {
+  const d = $('#log-dialog'), pre = $('#log');
+  if (!d.open) d.showModal();
+  pre.scrollTop = pre.scrollHeight;
+}
+$('#log-btn').onclick = openLog;
+// keys in the log stay there (Esc closes it, rather than being X on the phone)
+$('#log-dialog').addEventListener('keydown', (e) => e.stopPropagation());
+$('#log-close').onclick = () => $('#log-dialog').close();
+$('#log-dialog').addEventListener('click', (e) => {   // a click on the backdrop, outside the box
+  if (e.target !== e.currentTarget) return;   // a button in it, which may come from the keyboard, with no position
+  const r = e.currentTarget.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) e.currentTarget.close();
+});
+$('#log-copy').onclick = async () => {
+  const text = $('#log').textContent, note = $('#log-copied');
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // no clipboard API (not localhost or HTTPS): select it and copy the old way
+    const r = document.createRange();
+    r.selectNodeContents($('#log'));
+    const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    if (!document.execCommand('copy')) { note.textContent = 'Selected: press Ctrl+C or Cmd+C'; return; }
+    sel.removeAllRanges();
+  }
+  note.textContent = `Copied ${text.split('\n').filter(Boolean).length} lines`;
+  clearTimeout(note.timer);
+  note.timer = setTimeout(() => (note.textContent = ''), 2500);
+};
 function addLog(src, line) {
   const pre = $('#log');
   const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;

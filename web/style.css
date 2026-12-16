@@ -109,7 +109,12 @@ dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .boot select#profile-select { max-width: 340px; }
 details summary { cursor: pointer; list-style: none; }
 details summary h2 { display: inline; }
-#log { margin: 10px 0 0; max-height: 340px; overflow: auto; font: 11.5px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; color: var(--quiet); }
+#log { margin: 0; flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; font: 11.5px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; color: var(--quiet); }
+#log-dialog { width: min(1000px, calc(100vw - 40px)); height: min(640px, calc(100dvh - 40px)); padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+#log-dialog[open] { display: flex; flex-direction: column; gap: 10px; }
+#log-dialog::backdrop { background: rgba(0,0,0,.55); }
+.dialog-head { display: flex; align-items: center; gap: 8px; }
+.dialog-head h2 { margin: 0; margin-right: auto; }
 #log .build { color: var(--accent); }
 #log .emu { color: var(--good); }
 #keys-card .keys-help { margin-top: 8px; }

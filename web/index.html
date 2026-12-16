@@ -5,6 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>T4xS emulator</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -19,6 +20,7 @@
     <select id="profile-select" aria-label="Profile to boot" title="The phone to boot: each profile has its own model, image and data"></select>
     <button id="boot-btn">Boot</button>
     <button id="stop-btn" class="quiet">Power off</button>
+    <button id="log-btn" class="quiet" title="The log of the phone's programs and builds">Log</button>
     <button id="panel-btn" class="quiet" aria-pressed="true" title="Show or hide the side panel, to give the phone the whole width (\)">Panel</button>
   </div>
 </header>
@@ -101,12 +103,17 @@
       </form>
     </div>
 
-    <details class="card" id="log-card">
-      <summary><h2>Log</h2></summary>
-      <pre id="log"></pre>
-    </details>
   </aside>
 </main>
+<dialog id="log-dialog" aria-labelledby="log-title">
+  <div class="dialog-head">
+    <h2 id="log-title">Log</h2>
+    <span id="log-copied" class="note" aria-live="polite"></span>
+    <button id="log-copy">Copy</button>
+    <button id="log-close" class="quiet">Close</button>
+  </div>
+  <pre id="log" tabindex="0"></pre>
+</dialog>
 <script src="app.js"></script>
 </body>
 </html>
