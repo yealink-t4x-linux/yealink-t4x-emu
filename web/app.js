@@ -279,7 +279,11 @@ function showStatus() {
   const b = status.building ? ` · building ${status.building}` : '';
   setStatusPill(s + img + b, s === 'running' ? 'running' : s === 'stopped' ? 'stopped' : '');
   if (status.model) loadFaceplate(status.model);
-  if (s === 'stopped') showMsg(status.detail ? `Powered off: ${status.detail}` : 'Powered off. Pick a profile and Boot.');
+  if (s === 'stopped') {
+    // a phone that is off shows nothing: black glass under the message, not its last picture
+    paint = paint.then(() => { g.fillStyle = '#000'; g.fillRect(0, 0, canvas.width, canvas.height); });
+    showMsg(status.detail ? `Powered off: ${status.detail}` : 'Powered off. Pick a profile and Boot.');
+  }
   else if (s !== 'running') showMsg('Booting…');
   else if (status.building && !current) showMsg('Building the first image. The log has the progress.');
   $('#build-btn').disabled = !!status.building;
