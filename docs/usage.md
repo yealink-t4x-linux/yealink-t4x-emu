@@ -47,6 +47,8 @@ Each image has baresip, built for a PC with the firmware's own modules, started 
 2. Saving it restarts baresip with the account, as `t48-apply` does on the phone; the status bar shows it registered.
 3. Lift the handset or press Speaker, dial, and **#** to send.
 
+An app with SIP accounts of its own (the `sip` permission) gets baresip on a profile with no account, too, as on the phone: while the app holds one, baresip starts for it. This needs an image from the firmware's `system-latest` or a release after v0.3.0; with v0.3.0 itself, give the profile an account of its own.
+
 The container reaches the network through Docker's NAT, as a phone behind a router does.
 
 ## Images: what the phone boots

@@ -33,7 +33,11 @@ const SCREEN_SOCK = path.join(RUN, 'screen.sock');
 const AUDIO_SOCK = path.join(RUN, 'audio.sock');
 const AUDIOD_DIR = path.join(RUN, 'audiod');
 const WEB_RUN = path.join(RUN, 'web');
-const SIP_RUN = path.join(RUN, 'sip');           // baresip's run folder: its accounts, config and ctrl.sock          // t48-web's status file, which the shell watches for the pairing code
+const SIP_RUN = path.join(RUN, 'sip');
+// kept by the shell while an app holds SIP accounts of its own; baresip then runs for them on a
+// profile with no account of the phone's, as the phone's sip service does (T48_SIP_APPS, the
+// firmware's docs/sip.md). Images from before it ignore it.
+const APP_ACCOUNTS = path.join(RUN, 'app-accounts');           // baresip's run folder: its accounts, config and ctrl.sock          // t48-web's status file, which the shell watches for the pairing code
 const APPLY = path.join(HOME, 'scripts/apply.sh');
 const WEB_PORT = +(process.env.T48_EMU_WEB_PORT || 8049);   // where the host sees the phone's port 80
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
@@ -348,12 +352,13 @@ async function boot(id) {
   fs.mkdirSync(AUDIOD_DIR, { recursive: true });
   fs.rmSync(WEB_RUN, { recursive: true, force: true });
   fs.mkdirSync(WEB_RUN, { recursive: true, mode: 0o700 });
-  for (const s of [SCREEN_SOCK, AUDIO_SOCK]) try { fs.unlinkSync(s); } catch { /* not there */ }
+  for (const s of [SCREEN_SOCK, AUDIO_SOCK, APP_ACCOUNTS]) try { fs.unlinkSync(s); } catch { /* not there */ }
 
   // T48_HOST_BUILD: t48-app, started by the shell or t48-web, has scripts/app-build.sh compile each
   // app it installs for this PC, against this image's SDK
   const env = { ...process.env, T48_BACKLIGHT: path.join(data, 'bl'),
-    T48_HOST_BUILD: path.join(HOME, 'scripts/app-build.sh'), T48_EMU_IMAGE: img, T48_EMU_CACHE: path.join(VAR, 'cache') };
+    T48_HOST_BUILD: path.join(HOME, 'scripts/app-build.sh'), T48_EMU_IMAGE: img, T48_EMU_CACHE: path.join(VAR, 'cache'),
+    T48_SIP_APPS: APP_ACCOUNTS };
   sup.env = env;
   const start = sup.start = (src, file, args, more = {}) => {
     const p = spawn(file, args, { env: { ...env, ...more }, cwd: data, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -447,14 +452,17 @@ async function releases() {
 }
 
 // ---------------------------------------------------------------- SIP: baresip, as runit runs it on the phone
-// t48-sip starts when the profile has SIP accounts (config/sip, sip2...). One that ends at once
-// (no usable account) waits until those settings change; one that ran and stopped (apply.sh
+// t48-sip starts when the profile has SIP accounts (config/sip, sip2...) or an app holds some
+// (APP_ACCOUNTS). One that ends at once (no usable account) waits until either changes; one that ran and stopped (apply.sh
 // stops it when they change; or a crash) starts again, backing off to 30 s between tries.
 function sipSettings(data) {
+  let files = [];
   try {
-    return fs.readdirSync(path.join(data, 'config')).filter((f) => /^sip([1-9]|1[0-6])?$/.test(f))
-      .map((f) => `${f}:${fs.statSync(path.join(data, 'config', f)).mtimeMs}`).sort().join(',');
-  } catch { return ''; }
+    files = fs.readdirSync(path.join(data, 'config')).filter((f) => /^sip([1-9]|1[0-6])?$/.test(f))
+      .map((f) => `${f}:${fs.statSync(path.join(data, 'config', f)).mtimeMs}`).sort();
+  } catch { /* no config yet */ }
+  if (fs.existsSync(APP_ACCOUNTS)) files.push('apps');
+  return files.join(',');
 }
 
 function sipEnded(p, code, sig) {
@@ -462,7 +470,7 @@ function sipEnded(p, code, sig) {
   if (!sup.sip || sup.sip.proc !== p) return;
   sup.sip.proc = null;
   const quick = Date.now() - sup.sip.at < 3000 && code !== null;
-  if (quick) { sup.sip.waitFor = sipSettings(sup.sip.data); log('emu', 'baresip did not start: it starts again when the SIP settings change'); }
+  if (quick) { sup.sip.waitFor = sipSettings(sup.sip.data); log('emu', 'baresip did not start: it starts again when the SIP settings change or an app holds an account'); }
   else { sup.sip.waitFor = null; sup.sip.tries++; log('emu', `baresip stopped (${sig || 'exit ' + code}): starting it again`); }
 }
 
