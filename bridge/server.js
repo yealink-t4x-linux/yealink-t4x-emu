@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The emulator's bridge: serves the page, carries the screen, keys, touch,
 // lamps and sound between the browser and the emulated phone, and boots the
-// profile the page picks. A profile is a phone: a model, the image it boots (a
-// build of the firmware, made by scripts/build-image.sh) and its own data.
+// profile the page picks. A profile is a phone: a model, the image it boots (the
+// firmware built for a PC, which its CI publishes: scripts/get-image.sh) and its own data.
 //
 //   node bridge/server.js        (in the container: see docker-compose.yml)
 //
@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const net = require('net');
 const zlib = require('zlib');
-const { spawn, execFile } = require('child_process');
+const { spawn } = require('child_process');
 const ws = require('./ws');
 const { screenPNG } = require('./png');
 
@@ -29,7 +29,6 @@ const VAR = process.env.T48_EMU_VAR || '/var/lib/t48-emu';
 const IMAGES = path.join(VAR, 'images');
 const DATA = path.join(VAR, 'data');
 const RUN = process.env.T48_EMU_RUN || '/run/t48-emu';
-const FW_SRC = process.env.T48_FW_SRC || '/src/yealink-t48s';
 const SCREEN_SOCK = path.join(RUN, 'screen.sock');
 const AUDIO_SOCK = path.join(RUN, 'audio.sock');
 const AUDIOD_DIR = path.join(RUN, 'audiod');
@@ -38,13 +37,16 @@ const SIP_RUN = path.join(RUN, 'sip');           // baresip's run folder: its ac
 const APPLY = path.join(HOME, 'scripts/apply.sh');
 const WEB_PORT = +(process.env.T48_EMU_WEB_PORT || 8049);   // where the host sees the phone's port 80
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
-// images baked into the container (the Dockerfile builds the firmware's newest build there):
-// read-only, and shadowed by a built image of the same name
+// images baked into the container (the Dockerfile downloads the pinned firmware's there):
+// read-only, and shadowed by an image of the same name in IMAGES
 const BUILTIN = process.env.T48_EMU_BUILTIN || path.join(HOME, 'images-builtin');
-const FW_GITHUB = process.env.T48_FW_GITHUB || 'M0LTE/yealink-t48s';
-// a firmware checkout mounted beside the emulator (docker-compose.yml); without one, images are
-// built from GitHub's source archives
-const HAS_CHECKOUT = fs.existsSync(path.join(FW_SRC, 'shell'));
+// where the firmware's releases are: "Get an image" lists those with an emulator image for this machine
+const FW_GITHUB = process.env.T48_FW_GITHUB || 'yealink-t4x-linux/yealink-t4x-linux';
+const ARCH = process.arch === 'arm64' ? 'arm64' : 'amd64';
+const ASSET = `t48s-emu-linux-${ARCH}.tar.gz`;
+// The emulator levels this bridge boots (the firmware's docs/emu-protocol.md): an image states its
+// own in info.json, and one outside this range is listed but not booted.
+const [LEVEL_MIN, LEVEL_MAX] = fs.readFileSync(path.join(HOME, 'scripts/emu-levels'), 'utf8').trim().split(/\s+/).map(Number);
 const MODELS = ['t48s', 't46s'];
 
 for (const d of [IMAGES, DATA, RUN]) fs.mkdirSync(d, { recursive: true });
@@ -53,7 +55,7 @@ for (const d of [IMAGES, DATA, RUN]) fs.mkdirSync(d, { recursive: true });
 const clients = new Set();
 let hello = null;       // the shell's last 'S'
 let phoneState = {};    // the shell's last 'J'
-const logLines = [];    // recent lines from the phone's programs and builds
+const logLines = [];    // recent lines from the phone's programs and downloads
 
 function broadcast(o) { const s = JSON.stringify(o); for (const c of clients) c.text(s); }
 
@@ -65,7 +67,7 @@ function log(src, line) {
 }
 
 // ---------------------------------------------------------------- the phone's programs
-const sup = { profile: null, image: null, model: 't48s', procs: [], status: 'stopped', detail: '', building: null, web: null, webTried: 0 };
+const sup = { profile: null, image: null, model: 't48s', procs: [], status: 'stopped', detail: '', getting: null, web: null, webTried: 0 };
 
 function status(s, detail = '') {
   sup.status = s;
@@ -74,7 +76,7 @@ function status(s, detail = '') {
 }
 
 function statusMsg() {
-  return { t: 'status', status: sup.status, detail: sup.detail, profile: sup.profile, image: sup.image, model: sup.model, building: sup.building && sup.building.name };
+  return { t: 'status', status: sup.status, detail: sup.detail, profile: sup.profile, image: sup.image, model: sup.model, getting: sup.getting && sup.getting.name };
 }
 
 function lines(src, stream) {
@@ -100,23 +102,34 @@ function stopPhone() {
   })));
 }
 
+// An image is a folder holding info.json: IMAGES/NAME, downloaded (scripts/get-image.sh); IMAGES/NAME/t48s-emu,
+// built in a firmware checkout with emu/build.sh IMAGES/NAME (a local image); or BUILTIN/NAME.
 function imageDir(name) {
-  if (fs.existsSync(path.join(IMAGES, name, 'info.json'))) return path.join(IMAGES, name);
-  if (fs.existsSync(path.join(BUILTIN, name, 'info.json'))) return path.join(BUILTIN, name);
+  for (const d of [path.join(IMAGES, name), path.join(IMAGES, name, 't48s-emu'), path.join(BUILTIN, name)])
+    if (fs.existsSync(path.join(d, 'info.json'))) return d;
   return path.join(IMAGES, name);
 }
 
+// info.json, and what the emulator makes of it: where it came from, and whether it boots here
 function readInfo(name) {
   const dir = imageDir(name);
-  try { return { ...JSON.parse(fs.readFileSync(path.join(dir, 'info.json'), 'utf8')), name, builtin: dir.startsWith(BUILTIN + path.sep) }; }
-  catch { return null; }
+  let info;
+  try { info = JSON.parse(fs.readFileSync(path.join(dir, 'info.json'), 'utf8')); } catch { return null; }
+  let tag = '';
+  try { tag = JSON.parse(fs.readFileSync(path.join(dir, 'source.json'), 'utf8')).tag || ''; } catch { /* built locally */ }
+  const builtin = dir.startsWith(BUILTIN + path.sep), local = path.basename(dir) === 't48s-emu';
+  const level = Number.isInteger(info.emu) ? info.emu : 0;
+  const why = !level ? 'from before emulator images: too old for this emulator'
+    : level < LEVEL_MIN ? `emulator level ${level}: too old for this emulator`
+    : level > LEVEL_MAX ? `emulator level ${level}: needs a newer emulator`
+    : info.arch && info.arch !== ARCH ? `built for ${info.arch}, this machine is ${ARCH}` : '';
+  return { ...info, name, tag, builtin, local, ok: !why, why, desc: `${info.version || '?'}${local ? ', built here' : ''}` };
 }
 
-// the image a new phone boots: the working copy when there is a checkout, else the newest built-in one
+// the image a new phone boots: the newest built-in one, or else system-latest, downloaded
 function defaultImage() {
-  if (HAS_CHECKOUT) return { name: 'working-copy', ref: '' };
-  const b = listImages().filter((i) => i.builtin)[0];
-  return b ? { name: b.name, ref: b.ref } : { name: 'system-latest', ref: 'github:system-latest' };
+  const b = listImages().filter((i) => i.builtin && i.ok)[0];
+  return b ? { name: b.name, tag: b.tag } : { name: 'system-latest', tag: 'system-latest' };
 }
 
 // bytes on disk under a folder, links not followed
@@ -191,7 +204,9 @@ function saveProfile(m) {
   const name = String(m.name || '').trim().slice(0, 40);
   const image = String(m.image || '');
   if (!name) return { error: 'A profile needs a name' };
-  if (!NAME_RE.test(image) || !readInfo(image)) return { error: `No image called ${image.slice(0, 40)}` };
+  const info = NAME_RE.test(image) && readInfo(image);
+  if (!info) return { error: `No image called ${image.slice(0, 40)}` };
+  if (!info.ok) return { error: `${image} does not boot here: ${info.why}` };
   let p = m.id && profiles.find((q) => q.id === m.id);
   if (m.id && !p) return { error: `No profile ${String(m.id).slice(0, 40)}`, missing: true };
   if (p) {
@@ -271,8 +286,9 @@ function importProfile(req, res) {
     if (!MODELS.includes(meta.model)) return done(`Unknown model ${String(meta.model).slice(0, 20)}`);
     const name = String(meta.name || 'Imported').trim().slice(0, 40) || 'Imported';
     let image = String(meta.image || '');
-    const note = !NAME_RE.test(image) || !readInfo(image) ? `its image ${image.slice(0, 40)} is not built here` : '';
-    if (note) image = sup.image || (listImages()[0] || {}).name || defaultImage().name;
+    const info = NAME_RE.test(image) && readInfo(image);
+    const note = !info ? `its image ${image.slice(0, 40)} is not here` : !info.ok ? `its image ${image} does not boot here` : '';
+    if (note) image = sup.image || (listImages().find((i) => i.ok) || {}).name || defaultImage().name;
     const p = { id: profileId(name), name, model: meta.model, image };
     const from = path.join(tmp, 'data');
     if (fs.existsSync(from)) fs.renameSync(from, path.join(DATA, p.id));
@@ -303,7 +319,9 @@ async function boot(id) {
   const prof = profiles.find((p) => p.id === id);
   if (!prof) { broadcast({ t: 'error', text: `No profile ${id}` }); return; }
   const name = prof.image, model = prof.model;
-  if (!NAME_RE.test(name) || !readInfo(name)) { broadcast({ t: 'error', text: `${prof.name} boots the image ${name}, which is not there: pick another for it` }); return; }
+  const info = NAME_RE.test(name) && readInfo(name);
+  if (!info) { broadcast({ t: 'error', text: `${prof.name} boots the image ${name}, which is not there: pick another for it` }); return; }
+  if (!info.ok) { log('emu', `not booting ${name}: ${info.why}`); broadcast({ t: 'error', text: `${name} does not boot here (${info.why}): pick another image for ${prof.name}` }); return; }
   status('stopping');
   await stopPhone();
   sup.profile = prof.id;
@@ -332,7 +350,7 @@ async function boot(id) {
   fs.mkdirSync(WEB_RUN, { recursive: true, mode: 0o700 });
   for (const s of [SCREEN_SOCK, AUDIO_SOCK]) try { fs.unlinkSync(s); } catch { /* not there */ }
 
-  const env = { ...process.env, T48_EMU_SCREEN: SCREEN_SOCK, T48_BACKLIGHT: path.join(data, 'bl') };
+  const env = { ...process.env, T48_BACKLIGHT: path.join(data, 'bl') };
   const start = sup.start = (src, file, args, more = {}) => {
     const p = spawn(file, args, { env: { ...env, ...more }, cwd: data, stdio: ['ignore', 'pipe', 'pipe'] });
     lines(src, p.stdout);
@@ -348,8 +366,9 @@ async function boot(id) {
     sup.procs.push(p);
     return p;
   };
-  log('emu', `booting ${prof.name}: ${name} as the ${model.toUpperCase()}`);
-  start('audiod', path.join(img, 'bin/t48-audiod'), ['--mic', 'web:' + AUDIO_SOCK, '--run-dir', AUDIOD_DIR]);
+  log('emu', `booting ${prof.name}: ${name} (${info.desc}) as the ${model.toUpperCase()}`);
+  // how each program is started: the firmware's docs/emu-protocol.md, emulator level 1
+  start('audiod', path.join(img, 'bin/t48-audiod'), ['--backend', 'web:' + AUDIO_SOCK, '--run-dir', AUDIOD_DIR]);
   // SIP: baresip with the firmware's modules, started by the firmware's own t48-sip from the
   // profile's accounts (config/sip, sip2...), its call audio through the audio service
   sup.startSip = null;
@@ -370,93 +389,57 @@ async function boot(id) {
     };
   } else log('emu', `${name} has no baresip: no calls`);
   await new Promise((r) => setTimeout(r, 300));
-  // older builds know fewer options: pass only those this one's --help lists
-  const sim = path.join(img, 'bin/t48-sim');
-  const help = await new Promise((res) => execFile(sim, ['--help'], (e, o, er) => res(String(o) + String(er))));
-  const args = [];
-  const opt = (name, value) => { if (help.includes(name + ' ')) args.push(name, value); };
-  opt('--apps', `${path.join(data, 'apps')}:${path.join(img, 'apps')}`);
-  opt('--data', path.join(data, 'appdata'));
-  opt('--config', path.join(data, 'config'));
-  opt('--state', path.join(data, 'state'));
-  opt('--access', path.join(data, 'access'));
-  opt('--https', path.join(data, 'https'));
-  opt('--audio', path.join(AUDIOD_DIR, 'ctl.sock'));
-  opt('--apply', APPLY);
-  opt('--web', WEB_RUN);
-  if (sup.startSip) opt('--sip', path.join(SIP_RUN, 'ctrl.sock'));
-  if (model !== 't48s') {
-    if (help.includes('--model ')) args.push('--model', model);
-    else { log('emu', `this image's shell has no --model: booting it as a T48S`); sup.model = 't48s'; }
-  }
-  start('shell', sim, args);
+  const args = ['--emu', SCREEN_SOCK, '--model', model,
+    '--apps', `${path.join(data, 'apps')}:${path.join(img, 'apps')}`, '--data', path.join(data, 'appdata'),
+    '--config', path.join(data, 'config'), '--state', path.join(data, 'state'), '--access', path.join(data, 'access'),
+    '--https', path.join(data, 'https'), '--audio', path.join(AUDIOD_DIR, 'ctl.sock'), '--apply', APPLY, '--web', WEB_RUN];
+  if (sup.startSip) args.push('--sip', path.join(SIP_RUN, 'ctrl.sock'));
+  start('shell', path.join(img, 'bin/t48-sim'), args);
   status('running');
   log('emu', `${prof.name} booted (${name}, ${sup.model.toUpperCase()})`);
 }
 
-function build(name, ref) {
-  if (sup.building) { broadcast({ t: 'error', text: `Already building ${sup.building.name}` }); return; }
-  if (!NAME_RE.test(name)) { broadcast({ t: 'error', text: 'An image name is letters, digits, dots, dashes and underscores' }); return; }
-  if (ref && !/^(github:)?[A-Za-z0-9][A-Za-z0-9._\/-]{0,199}$/.test(ref)) { broadcast({ t: 'error', text: 'That is not a ref' }); return; }
-  const args = ref ? [name, ref] : [name];
-  const p = spawn(path.join(HOME, 'scripts/build-image.sh'), args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  sup.building = { name, ref };
+// Get an image: one the firmware's CI published, downloaded and checked by scripts/get-image.sh
+function getImage(name, tag) {
+  if (sup.getting) { broadcast({ t: 'error', text: `Already getting ${sup.getting.name}` }); return Promise.resolve(false); }
+  if (!NAME_RE.test(name)) { broadcast({ t: 'error', text: 'An image name is letters, digits, dots, dashes and underscores' }); return Promise.resolve(false); }
+  if (!NAME_RE.test(tag)) { broadcast({ t: 'error', text: 'That is not a firmware release' }); return Promise.resolve(false); }
+  const p = spawn(path.join(HOME, 'scripts/get-image.sh'), [name, tag], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, T48_EMU_IMAGES: IMAGES } });
+  sup.getting = { name, tag };
   status(sup.status, sup.detail);
-  log('build', `building ${name} from ${ref || 'the working copy'}`);
-  lines('build', p.stdout);
-  lines('build', p.stderr);
+  log('get', `getting ${name}: the firmware's ${tag}`);
+  lines('get', p.stdout);
+  lines('get', p.stderr);
   return new Promise((res) => p.on('exit', (code) => {
-    sup.building = null;
-    log('build', code === 0 ? `${name}: built` : `${name}: the build failed (exit ${code})`);
+    sup.getting = null;
+    sizes.delete(name);
+    if (code !== 0) log('get', `${name}: not got (exit ${code})`);
     broadcast({ t: 'images', images: listImages(), current: sup.image });
     status(sup.status, sup.detail);
     res(code === 0);
   }));
 }
 
-// What the page offers to build: the firmware's releases and branches on GitHub (fetched at
-// most every ten minutes; GITHUB_TOKEN, if set, raises GitHub's limit), then the checkout's refs.
-let ghRefs = { at: 0, refs: [] };
-async function githubRefs() {
-  if (Date.now() - ghRefs.at < 10 * 60 * 1000) return ghRefs.refs;
-  const get = async (what) => {
-    const r = await fetch(`https://api.github.com/repos/${FW_GITHUB}/${what}?per_page=50`, {
+// What the page offers to get: the firmware's releases on GitHub that carry an emulator image
+// for this machine, newest first (fetched at most every ten minutes; GITHUB_TOKEN, if set,
+// raises GitHub's limit). system-latest, the newest build of main, is a pre-release.
+let ghReleases = { at: 0, list: [] };
+async function releases() {
+  if (Date.now() - ghReleases.at < 10 * 60 * 1000) return ghReleases.list;
+  try {
+    const r = await fetch(`https://api.github.com/repos/${FW_GITHUB}/releases?per_page=50`, {
       headers: { Accept: 'application/vnd.github+json', 'User-Agent': 't48-emulator', ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) },
       signal: AbortSignal.timeout(10000),
     });
     if (!r.ok) throw new Error(`GitHub: ${r.status}`);
-    return r.json();
-  };
-  try {
-    const [rel, br] = await Promise.all([get('releases'), get('branches')]);
-    ghRefs = { at: Date.now(), refs: [
-      ...rel.filter((x) => !x.draft).map((x) => ({ name: `github:${x.tag_name}`, group: 'GitHub releases',
-        label: `${x.tag_name}${x.prerelease ? ' (testing)' : ''}`, date: (x.published_at || '').slice(0, 10) })),
-      ...br.map((x) => ({ name: `github:${x.name}`, group: 'GitHub branches', label: x.name, date: '' })),
-    ] };
+    ghReleases = { at: Date.now(), list: (await r.json())
+      .filter((x) => !x.draft && (x.assets || []).some((a) => a.name === ASSET))
+      .map((x) => ({ tag: x.tag_name, label: `${x.tag_name}${x.prerelease ? ' (testing)' : ''}`, date: (x.published_at || '').slice(0, 10) })) };
   } catch (e) {
     log('emu', `cannot list the firmware's releases on GitHub (${e.message})`);
-    ghRefs.at = Date.now() - 9 * 60 * 1000;   // try again in a minute
+    ghReleases.at = Date.now() - 9 * 60 * 1000;   // try again in a minute
   }
-  return ghRefs.refs;
-}
-
-function localRefs() {
-  if (!HAS_CHECKOUT) return Promise.resolve([]);
-  return new Promise((res) => execFile('git', ['-C', FW_SRC, 'for-each-ref', '--sort=-creatordate', '--count=200',
-    '--format=%(refname:short)\t%(objecttype)\t%(creatordate:short)', 'refs/heads', 'refs/tags', 'refs/remotes'],
-  (err, out) => {
-    if (err) return res([]);
-    res(out.trim().split('\n').filter(Boolean).map((l) => {
-      const [name, , date] = l.split('\t');
-      return { name, group: 'This checkout', label: name, date };
-    }).filter((r) => !r.name.endsWith('/HEAD')));
-  }));
-}
-
-async function refs(cb) {
-  const [gh, local] = await Promise.all([githubRefs(), localRefs()]);
-  cb({ refs: [...gh, ...local], local: HAS_CHECKOUT });
+  return ghReleases.list;
 }
 
 // ---------------------------------------------------------------- SIP: baresip, as runit runs it on the phone
@@ -620,22 +603,23 @@ function onText(c, s) {
     case 'refresh': toShell('R'); break;
     case 'audio': c.audio = !!m.on; break;
     case 'images': c.json({ t: 'images', images: listImages(), current: sup.image }); break;
-    case 'refs': refs((r) => c.json({ t: 'refs', ...r })); break;
+    case 'releases': releases().then((list) => c.json({ t: 'releases', releases: list })); break;
     case 'profiles': c.json(profilesMsg()); break;
     case 'boot': boot(String(m.profile || '')); break;
     case 'profile': say(c, saveProfile(m)); break;
     case 'profile-delete': say(c, deleteProfile(String(m.id || ''))); break;
     case 'profile-copy': say(c, duplicateProfile(String(m.id || ''))); break;
     case 'profile-reset': say(c, resetProfile(String(m.id || ''))); break;
-    case 'build': {
-      const name = String(m.name || ''), on = m.boot ? profiles.find((p) => p.id === m.boot) : null;
-      build(name, m.ref ? String(m.ref) : '').then((ok) => {
+    case 'get': {
+      const tag = String(m.tag || ''), name = String(m.name || tag), on = m.boot ? profiles.find((p) => p.id === m.boot) : null;
+      getImage(name, tag).then((ok) => {
         if (!ok) return;
         if (on) { on.image = name; saveProfiles(); boot(on.id); }                                         // "boot it on this phone"
-        else if (sup.image === name && sup.status === 'running' && sup.profile) boot(sup.profile);   // a rebuild of what is running
+        else if (sup.image === name && sup.status === 'running' && sup.profile) boot(sup.profile);   // a newer copy of what is running
       });
       break;
     }
+    case 'reboot': if (sup.profile) boot(sup.profile); break;
     case 'stop': stopPhone().then(() => status('stopped', 'stopped from the page')); break;
     case 'delete': {
       const n = String(m.name || '');
@@ -650,7 +634,7 @@ function onText(c, s) {
     case 'delete-unused': {
       // every image no profile boots, other than the one running and the one being built
       const gone = listImages().filter((i) => !i.builtin).map((i) => i.name)
-        .filter((n) => n !== sup.image && !(sup.building && sup.building.name === n) && !profiles.some((p) => p.image === n));
+        .filter((n) => n !== sup.image && !(sup.getting && sup.getting.name === n) && !profiles.some((p) => p.image === n));
       for (const n of gone) deleteImage(n);
       if (gone.length) log('emu', `deleted unused images: ${gone.join(', ')}`);
       broadcast({ t: 'images', images: listImages(), current: sup.image });
@@ -683,7 +667,7 @@ const KEY_RE = /^[a-z0-9]{1,15}$/;
 function apiStatus() {
   return {
     status: sup.status, detail: sup.detail, profile: sup.profile, image: sup.image, model: sup.model,
-    building: sup.building && sup.building.name,
+    getting: sup.getting && sup.getting.name,
     screen: hello ? { w: hello.w, h: hello.h, touch: !!hello.touch } : null,
     state: phoneState,
   };
@@ -714,6 +698,16 @@ async function api(req, res, p) {
     case 'GET /api/status': return send(200, apiStatus());
     case 'GET /api/profiles': return send(200, { profiles, current: sup.profile });
     case 'GET /api/images': return send(200, { images: listImages(), current: sup.image });
+    case 'GET /api/releases': return send(200, { releases: await releases() });
+    case 'POST /api/images': {
+      // get one the firmware published: {"tag": "system-latest"}, and optionally a name for it
+      const tag = String(m.tag || ''), name = String(m.name || tag);
+      if (!NAME_RE.test(tag)) return bad('tag: a firmware release, as GET /api/releases lists them');
+      if (!NAME_RE.test(name)) return bad('name: letters, digits, dots, dashes and underscores');
+      if (sup.getting) return send(409, { error: `already getting ${sup.getting.name}` });
+      const ok = await getImage(name, tag);
+      return ok ? send(200, { image: readInfo(name) }) : send(502, { error: `could not get ${tag}: see GET /api/log` });
+    }
     case 'GET /api/log': return send(200, { lines: logLines.slice(-Math.min(400, Math.max(1, +q.get('n') || 100))) });
     case 'GET /api/screenshot.png': {
       if (!running() || !fb) return send(409, { error: 'the phone is off' });
@@ -796,7 +790,7 @@ async function api(req, res, p) {
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 
 // Only this machine's own page may use the bridge. Browsers let any web page open a WebSocket to
-// localhost, so a site in another tab could otherwise press keys, boot profiles or start builds.
+// localhost, so a site in another tab could otherwise press keys, boot profiles or download images.
 // The Host must be a name for this machine (T48_EMU_HOSTS adds others, comma-separated), which
 // also stops DNS rebinding; a browser's Origin must be that same host. Clients that are not
 // browsers send no Origin, and no web page can make them connect.
@@ -857,7 +851,7 @@ server.on('upgrade', (req, socket) => {
 
 server.listen(PORT, () => console.log(`t48 emulator on http://localhost:${PORT}/`));
 
-// ---------------------------------------------------------------- at start: the last profile, building its image if need be
+// ---------------------------------------------------------------- at start: the last profile, getting its image if need be
 loadProfiles();
 (async () => {
   let last = '';
@@ -867,7 +861,7 @@ loadProfiles();
   if (!prof) return status('stopped', 'no profiles: make one in the panel');
   if (readInfo(prof.image)) return boot(prof.id);
   const def = defaultImage();
-  if (prof.image === def.name && await build(def.name, def.ref)) return boot(prof.id);
+  if (prof.image === def.name && await getImage(def.name, def.tag)) return boot(prof.id);
   status('stopped', `${prof.name} boots ${prof.image}, which is not built`);
 })();
 

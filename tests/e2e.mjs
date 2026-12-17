@@ -18,7 +18,7 @@ import { execFileSync } from 'node:child_process';
 
 const BASE = new URL(process.argv[2] || process.env.EMU_URL || 'http://localhost:8048');
 const OUT = process.env.OUT || path.join(path.dirname(new URL(import.meta.url).pathname), 'out');
-const BOOT_MS = +(process.env.BOOT_TIMEOUT_MS || 20 * 60 * 1000);   // the first start builds an image
+const BOOT_MS = +(process.env.BOOT_TIMEOUT_MS || 5 * 60 * 1000);   // the first start may download an image
 fs.mkdirSync(OUT, { recursive: true });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -70,7 +70,7 @@ async function connect() {
       else if (m.t === 'images') em.images = m.images;
       else if (m.t === 'hello') { em.hello = m; em.w = m.w; em.h = m.h; em.screen = Buffer.alloc(m.w * m.h * 4); }
       else if (m.t === 'state') em.state = m.state;
-      else if (m.t === 'log') { em.log.push(`${m.src.padEnd(6)} ${m.line}`); if (m.src === 'build' && /^(==|   \S)/.test(m.line)) console.log(`     build: ${m.line.trim()}`); }
+      else if (m.t === 'log') { em.log.push(`${m.src.padEnd(6)} ${m.line}`); if (m.src === 'get' && /^(==|   \S)/.test(m.line)) console.log(`     get: ${m.line.trim()}`); }
       else if (m.t === 'logs') em.log.push(...m.lines.map((l) => `${l.src.padEnd(6)} ${l.line}`));
       else if (m.t === 'error') console.log(`     the bridge says: ${m.text}`);
     } else {
@@ -294,8 +294,8 @@ async function security() {
 try {
   await connect();
   ok(`connected to ${BASE.origin}`);
-  console.log('     waiting for the first boot (the first start builds an image)...');
-  await until(() => em.status.status === 'running' && !em.status.building, 'the emulator boots', BOOT_MS);
+  console.log('     waiting for the first boot (the first start may download an image)...');
+  await until(() => em.status.status === 'running' && !em.status.getting, 'the emulator boots', BOOT_MS);
   ok(`running ${em.status.image}`);
   await security();
   for (const model of ['t48s', 't46s']) await bootModel(model);

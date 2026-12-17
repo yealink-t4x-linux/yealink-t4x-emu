@@ -21,7 +21,7 @@
     <button id="boot-btn">Boot</button>
     <button id="stop-btn" class="quiet">Power off</button>
     <button id="shot-btn" class="quiet" title="Save the screen as a PNG, pixel for pixel as the phone draws it">Screenshot</button>
-    <button id="log-btn" class="quiet" title="The log of the phone's programs and builds">Log</button>
+    <button id="log-btn" class="quiet" title="The log of the phone's programs and downloads">Log</button>
     <button id="panel-btn" class="quiet" aria-pressed="true" title="Show or hide the side panel, to give the phone the whole width (\)">Panel</button>
   </div>
 </header>
@@ -104,14 +104,14 @@
       <div class="row" id="images-unused-row" hidden>
         <button type="button" class="quiet" id="images-unused" title="Delete every image that no profile boots">Delete unused</button>
       </div>
-      <form id="build-form">
-        <h3>Build an image</h3>
-        <label for="build-ref">From</label>
-        <select id="build-ref"></select>
-        <label for="build-name">Name</label>
-        <input id="build-name" placeholder="e.g. main or v1.4.0" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,39}" required>
-        <label class="check"><input type="checkbox" id="build-boot" checked> <span id="build-boot-text">Boot it on this profile when built</span></label>
-        <button type="submit" id="build-btn">Build</button>
+      <form id="get-form">
+        <h3>Get an image</h3>
+        <label for="get-tag">Firmware</label>
+        <select id="get-tag"></select>
+        <label for="get-name">Name</label>
+        <input id="get-name" placeholder="e.g. system-latest or v0.3.0" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,39}" required>
+        <label class="check"><input type="checkbox" id="get-boot" checked> <span id="get-boot-text">Boot it on this profile when downloaded</span></label>
+        <button type="submit" id="get-btn">Get</button>
       </form>
     </div>
 

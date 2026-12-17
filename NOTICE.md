@@ -14,13 +14,13 @@ Copyright the yealink-t48s authors.
 
 Each file says so in its `SPDX-License-Identifier` line. Pictures and data files without a line are under the licence of the folder's code.
 
-## What the emulator builds and runs
+## What the emulator downloads and runs
 
-None of this is kept here. Each image is built inside the container from the checkouts beside this folder, and the container is built from Debian packages.
+None of this is kept here. Images are downloaded from the firmware's releases, and the container is built from Debian packages.
 
 | What | Where it comes from | Licence |
 |---|---|---|
-| The open firmware: the shell, libt48, the audio service, the web setup page and the app SDK, with the third-party code listed in its own NOTICE.md | [yealink-t48s](https://github.com/M0LTE/yealink-t48s) | AGPL-3.0-or-later, and as its NOTICE.md says |
-| The apps | [yealink-t48s-apps](https://github.com/M0LTE/yealink-t48s-apps) | as each app says |
+| The open firmware's emulator images: the shell, libt48, the audio service, the web setup page, baresip and the app SDK, with the third-party code listed in its own NOTICE.md | [yealink-t4x-linux](https://github.com/yealink-t4x-linux/yealink-t4x-linux), its releases | AGPL-3.0-or-later, and as its NOTICE.md says |
+| The apps | [yealink-t4x-apps](https://github.com/yealink-t4x-linux/yealink-t4x-apps) | as each app says |
 | Node.js, the bridge's runtime | the `node:22-trixie` image | MIT, with others in its LICENSE |
 | Debian's build tools and libraries: GCC, zlib, libopus, OpenSSL, Mbed TLS and others | Debian trixie | as each package's `/usr/share/doc/*/copyright` says |

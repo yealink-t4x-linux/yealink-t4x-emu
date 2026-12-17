@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # docker compose up --build    then open http://localhost:8048/
 #
-# T48_FW and T48_APPS point at the firmware and apps checkouts (default: beside
-# this folder). They are mounted read-only. Images and each phone's data live in
-# T48_EMU_STATE (default: ./state).
+# Images and each phone's data live in T48_EMU_STATE (default: ./state). An image
+# built in a firmware checkout appears with no restart:
+#   emu/build.sh ../yealink-t4x-emu/state/images/NAME     (in the firmware checkout)
 name: yealink-t4x-emu
 
 services:
@@ -20,14 +20,11 @@ services:
       - T48_EMU_WEB_PORT=${T48_EMU_WEB_PORT:-8049}
       - T48_EMU_HOSTS=${T48_EMU_HOSTS:-}
     volumes:
-      - ${T48_FW:-../yealink-t48s}:/src/yealink-t48s:ro
-      - ${T48_APPS:-../yealink-t48s-apps}:/src/yealink-t48s-apps:ro
       # images, and each phone's settings, history and installed apps: kept on this machine
       - ${T48_EMU_STATE:-./state}:/var/lib/t48-emu
       # the emulator's own parts, so edits show without rebuilding the container:
-      # the page on reload, native/ on the next image build, bridge/ on a restart
+      # the page on reload, bridge/ on a restart
       - ./web:/opt/t48-emu/web:ro
-      - ./native:/opt/t48-emu/native:ro
       - ./scripts:/opt/t48-emu/scripts:ro
       - ./bridge:/opt/t48-emu/bridge:ro
     tmpfs:
