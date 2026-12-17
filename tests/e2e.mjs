@@ -6,7 +6,8 @@
 //   node tests/e2e.mjs [http://localhost:8048]      (Node 22 or later; no packages)
 //
 // With EMU_CONTAINER=NAME (the container's name, for docker exec) it also makes a SIP call:
-// tests/far-end.sh starts a second baresip in the container that answers and plays a tone.
+// tests/far-end.sh starts a second baresip in the container that answers and plays a tone. And
+// it checks that baresip starts for an app's accounts on a profile with no account of its own.
 //
 // OUT (default tests/out) gets t48s.png, t46s.png and bridge.log. Exits 1 on the first failure.
 import fs from 'node:fs';
@@ -288,6 +289,39 @@ async function sipCall(container) {
   }
 }
 
+// a profile with no account of its own: baresip starts once an app holds an account, as on the
+// phone. The shell keeps the file (T48_SIP_APPS) while an app does; here the test makes it. Only
+// for an image whose t48-sip knows it (the firmware's system-latest, releases after v0.3.0).
+async function appAccounts(container) {
+  const image = em.status.image;
+  const info = em.images.find((i) => i.name === image);
+  const imgDir = info && info.builtin ? `/opt/t48-emu/images-builtin/${image}` : `/var/lib/t48-emu/images/${image}`;
+  const sh = (cmd) => execFileSync('docker', ['exec', container, 'sh', '-c', cmd], { encoding: 'utf8' });
+  try { sh(`grep -q T48_SIP_APPS ${imgDir}/bin/sip/t48-sip`); } catch {
+    console.log(`     (${image}'s t48-sip has no T48_SIP_APPS: an app's accounts alone are not tried)`);
+    return;
+  }
+  send({ t: 'profile', name: 'CI apps', model: 't48s', image, boot: true });
+  await until(() => em.profiles.some((p) => p.name === 'CI apps'), 'a profile with no account');
+  const prof = em.profiles.find((p) => p.name === 'CI apps');
+  try {
+    await until(() => em.status.profile === prof.id && em.status.status === 'running' && em.state.screen === 'idle', 'the profile with no account boots', 60000);
+    const from = em.log.length;
+    await sleep(3000);
+    check(!em.log.slice(from).some((l) => /t48ctrl: listening/.test(l)), 'no account, no app: baresip is not started');
+    sh('echo demo > /run/t48-emu/app-accounts');
+    await until(() => em.log.slice(from).some((l) => /started for an app's accounts/.test(l)) &&
+      em.log.slice(from).some((l) => /t48ctrl: listening/.test(l)), 'baresip starts for an app\'s accounts', 20000);
+    ok('an app holding an account starts baresip on a profile with no account');
+  } finally {
+    try { sh('rm -f /run/t48-emu/app-accounts'); } catch { /* gone */ }
+    const back = em.profiles.find((p) => p.model === 't48s' && p.name !== 'CI apps' && p.name !== 'CI call');
+    if (back) { send({ t: 'boot', profile: back.id }); await until(() => em.status.profile === back.id && em.status.status === 'running', 'back to the T48S', 60000).catch(() => {}); }
+    send({ t: 'profile-delete', id: prof.id });
+    await until(() => !em.profiles.some((p) => p.name === 'CI apps'), 'the profile with no account is deleted').catch(() => {});
+  }
+}
+
 async function security() {
   const host = BASE.host;
   check((await upgrade(host, BASE.origin)).includes(' 101 '), 'the page\'s own origin may connect');
@@ -310,8 +344,10 @@ try {
   for (const model of ['t48s', 't46s']) await bootModel(model);
   await httpApi();
   await profileTools();
-  if (process.env.EMU_CONTAINER) await sipCall(process.env.EMU_CONTAINER);
-  else console.log('     (no EMU_CONTAINER: the SIP call is not tried)');
+  if (process.env.EMU_CONTAINER) {
+    await sipCall(process.env.EMU_CONTAINER);
+    await appAccounts(process.env.EMU_CONTAINER);
+  } else console.log('     (no EMU_CONTAINER: the SIP call and an app\'s accounts are not tried)');
 } catch (e) {
   if (!failures) { failures++; console.log(`FAIL ${e.message}`); }
 } finally {
