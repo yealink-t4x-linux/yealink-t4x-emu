@@ -21,6 +21,7 @@ The emulator runs the firmware's own programs, built for a PC by the firmware it
 | File | Does |
 |---|---|
 | [scripts/get-image.sh](../scripts/get-image.sh) | Downloads one image from the firmware's releases, checks it against the release's checksum and its emulator level, and puts it in place. The Dockerfile uses it for the built-in image. |
+| [scripts/app-build.sh](../scripts/app-build.sh) | The firmware's install hook (`T48_HOST_BUILD`): maps an official feed to its branch of the apps repository, fetches the app's source at the branch's head and compiles it against the image's `sdk/`, caching the result by app, commit and image. |
 | [scripts/emu-levels](../scripts/emu-levels) | The range of emulator levels this emulator boots. Raise the top when the bridge learns what a new level added. |
 | [scripts/apply.sh](../scripts/apply.sh) | Stands in for the phone's `t48-apply`, run by the shell and `t48-web` when settings change. Here there is nothing to restart, so it only logs. |
 | [bridge/](../bridge) | HTTP and WebSocket server, process supervisor and image downloads. It starts each program as the protocol says. |

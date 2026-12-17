@@ -3,6 +3,11 @@
 # (scripts/get-image.sh), so it boots with nothing mounted and nothing to compile. The image's
 # programs are built by the firmware's CI on Debian trixie, as this is (node:22-trixie).
 FROM node:22-trixie
+# Installing an app compiles it for this PC (scripts/app-build.sh): a C compiler, and the libraries
+# the apps use beyond what node:22-trixie has (opus for sound, Mbed TLS for https:// and wss://)
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        build-essential pkg-config zlib1g-dev libopus-dev libmbedtls-dev \
+    && rm -rf /var/lib/apt/lists/*
 ENV T48_EMU_HOME=/opt/t48-emu \
     T48_EMU_BUILTIN=/opt/t48-emu/images-builtin \
     PORT=8048 \

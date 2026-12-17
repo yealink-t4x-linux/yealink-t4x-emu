@@ -350,7 +350,11 @@ async function boot(id) {
   fs.mkdirSync(WEB_RUN, { recursive: true, mode: 0o700 });
   for (const s of [SCREEN_SOCK, AUDIO_SOCK]) try { fs.unlinkSync(s); } catch { /* not there */ }
 
-  const env = { ...process.env, T48_BACKLIGHT: path.join(data, 'bl') };
+  // T48_HOST_BUILD: t48-app, started by the shell or t48-web, has scripts/app-build.sh compile each
+  // app it installs for this PC, against this image's SDK
+  const env = { ...process.env, T48_BACKLIGHT: path.join(data, 'bl'),
+    T48_HOST_BUILD: path.join(HOME, 'scripts/app-build.sh'), T48_EMU_IMAGE: img, T48_EMU_CACHE: path.join(VAR, 'cache') };
+  sup.env = env;
   const start = sup.start = (src, file, args, more = {}) => {
     const p = spawn(file, args, { env: { ...env, ...more }, cwd: data, stdio: ['ignore', 'pipe', 'pipe'] });
     lines(src, p.stdout);
@@ -662,6 +666,23 @@ function waitState(test, ms) {
   });
 }
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const APP_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+// the image's own t48-app on the running profile, with the phone's environment: what it prints
+// goes to the log as 'app', and the answer is its last line
+function appCommand(args) {
+  const img = imageDir(sup.image), data = path.join(DATA, sup.profile);
+  const p = spawn(path.join(img, 'bin/t48-app'), ['--apps', `${path.join(data, 'apps')}:${path.join(img, 'apps')}`,
+    '--config', path.join(data, 'config'), '--data', path.join(data, 'appdata'), '--state', path.join(data, 'state'), ...args],
+  { env: sup.env, cwd: data, stdio: ['ignore', 'pipe', 'pipe'] });
+  let last = '';
+  const keep = (d) => { const l = d.toString().trim().split('\n').filter(Boolean).pop(); if (l) last = l.replace(/^t48-app: /, ''); };
+  p.stdout.on('data', keep);
+  p.stderr.on('data', keep);
+  lines('app', p.stdout);
+  lines('app', p.stderr);
+  return new Promise((res) => p.on('exit', (code) => res({ ok: code === 0, last })));
+}
 const KEY_RE = /^[a-z0-9]{1,15}$/;
 
 function apiStatus() {
@@ -758,6 +779,14 @@ async function api(req, res, p) {
       const ok = await waitState(() => sup.status === 'running' && hello && phoneState.screen, Math.min(60000, +m.timeout || 30000));
       return send(ok ? 200 : 504, apiStatus());
     }
+    case 'POST /api/apps': {
+      // install an app from the phone's feeds, as its Apps screen does: {"id": "hello"}
+      const id = String(m.id || '');
+      if (!APP_RE.test(id)) return bad('id: an app id, as the feed lists it');
+      if (!running()) return send(409, { error: 'the phone is off' });
+      const r = await appCommand(['install', id]);
+      return r.ok ? send(200, { ok: true, id, line: r.last }) : send(502, { error: r.last || 'the install failed' });
+    }
     case 'POST /api/power-off': {
       await stopPhone();
       status('stopped', 'powered off through the API');
@@ -779,6 +808,12 @@ async function api(req, res, p) {
     const prof = profiles.find((x) => x.id === pm[1]);
     if (!prof) return send(404, { error: `No profile ${pm[1]}` });
     return answer(saveProfile({ id: prof.id, name: m.name ?? prof.name, image: m.image ?? prof.image }));
+  }
+  const am = /^\/api\/apps\/([a-z0-9][a-z0-9._-]{0,63})$/.exec(p);
+  if (am && req.method === 'DELETE') {
+    if (!running()) return send(409, { error: 'the phone is off' });
+    const r = await appCommand(['remove', am[1]]);
+    return r.ok ? send(200, { ok: true, id: am[1] }) : send(r.last.includes('not installed') ? 404 : 400, { error: r.last });
   }
   if (pm && req.method === 'POST' && pm[3] === 'copy') return answer(duplicateProfile(pm[1]), true);
   if (pm && req.method === 'POST' && pm[3] === 'reset') return answer(resetProfile(pm[1]));
