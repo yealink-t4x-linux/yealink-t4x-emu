@@ -376,7 +376,7 @@ async function boot(id) {
     return p;
   };
   log('emu', `booting ${prof.name}: ${name} (${info.desc}) as the ${model.toUpperCase()}`);
-  // how each program is started: the firmware's docs/emu-protocol.md, emulator level 1
+  // how each program is started: the firmware's docs/emu-protocol.md, emulator levels 1 and 2 (level 2 adds only bin/t48-tls, which the shell finds itself)
   start('audiod', path.join(img, 'bin/t48-audiod'), ['--backend', 'web:' + AUDIO_SOCK, '--run-dir', AUDIOD_DIR]);
   // SIP: baresip with the firmware's modules, started by the firmware's own t48-sip from the
   // profile's accounts (config/sip, sip2...), its call audio through the audio service
